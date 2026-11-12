@@ -48,7 +48,6 @@ class BTRegion(str, Enum):
     STARTING = "STARTING"
     RUNNING = "RUNNING"
     RETRY = "RETRY"
-    RETRY = "RETRY"
     PAUSED = "PAUSED"
     SUCCEEDED = "SUCCEEDED"
     FAILED = "FAILED"
@@ -116,10 +115,6 @@ class DecisionStateMachine:
                     self.bt.start()
                     self.bt_region = BTRegion.RUNNING
                     return
-                if self.heartbeat.healthy:
-                    self.bt.start()
-                    self.bt_region = BTRegion.RUNNING
-                    return
                 # UML history returns to Paused; this transition resumes it.
                 self.bt.pause()
                 self._enter_recovery()
@@ -127,13 +122,7 @@ class DecisionStateMachine:
                 return
             if self.bt_region == BTRegion.RETRY:
                 self.bt.resume()
-                self._enter_recovery()
-                self.log("BT: Paused -> Recovery (checkpoint restart)")
-                return
-            if self.bt_region == BTRegion.RETRY:
-                self.bt.resume()
                 self.bt_region = BTRegion.RUNNING
-                self.log("BT: Retry -> Running (checkpoint resume)")
                 self.log("BT: Retry -> Running (checkpoint resume)")
                 return
             if self.bt_region != BTRegion.RUNNING:
@@ -151,10 +140,8 @@ class DecisionStateMachine:
                 self.bt_region = BTRegion.FAILED
                 self.log("BT Failed: requesting recovery")
                 self._enter_retry()
-                self._enter_retry()
             elif outcome != "RUNNING":
                 self.bt_region = BTRegion.FAILED
-                self._enter_retry()
                 self._enter_retry()
 
     def _react_to_monitor_faults(self) -> None:
@@ -166,14 +153,8 @@ class DecisionStateMachine:
             self.bt_region = BTRegion.PAUSED
 
     def _enter_retry(self) -> None:
-    def _enter_retry(self) -> None:
         # A failed BT action must also be canceled before recovery.
         self.bt.pause()
-        self.bt_region = BTRegion.RETRY
-        self.log("BT region -> retry")
-
-    def _enter_recovery(self) -> None:
-        # A failed BT action must also be canceled before recovery.
         self.bt_region = BTRegion.RETRY
         self.log("BT region -> retry")
 
@@ -185,7 +166,6 @@ class DecisionStateMachine:
         # observers keep receiving current health signals outside Operational.
         self.hb_region = HBRegion.INACTIVE
         self.bt_region = BTRegion.INACTIVE
-        self.log("BT region -> recovery")
         self.log("BT region -> recovery")
 
     def _enter_operational(self, *, first_time: bool) -> None:

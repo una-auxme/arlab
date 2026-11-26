@@ -41,6 +41,11 @@ box_size        [m]  box density filter on the hit points (0 = off): points are 
                      min 0.3; i.e. box_min_points is the threshold at 1 m) is sparse; if its 26 neighbour boxes hold
 box_min_points       together fewer than box_nb_factor * that threshold, its points are dropped completely.
 box_nb_factor        Offline test 26.11.: removes ghosts only at the cost of real points (esp. small/near ones).
+persist    str  "m/k": publish a hit voxel (octomap grid in map_frame) only if it was hit in >= m of the last k
+                processed frames, this one included ("" = off; needs dedup_resolution > 0). A random depth lands in a
+                different voxel each frame, a real surface in the same one. Dropped hits are removed completely (no
+                voxel, no clearing ray). Works on 3D points: not visible in the debug image. Cost: new obstacles
+                appear up to m-1 frames later; thin / intermittently seen objects may be lost.
 """
 from collections import deque
 import numpy as np, rclpy
@@ -58,11 +63,13 @@ class DepthClipRelay(Node):
                               ("stride", 2), ("frame_skip", 2),
                               ("dedup_resolution", 0.02), ("map_frame", "world"),
                               ("near_clip", 0.0), ("hand_zone", ""), ("min_valid", ""),
-                              ("box_size", 0.0), ("box_min_points", 50.0), ("box_nb_factor", 6.0)):
+                              ("box_size", 0.0), ("box_min_points", 50.0), ("box_nb_factor", 6.0),
+                              ("persist", "")):
             self.declare_parameter(name, default)
         self.info, self.rays, self.ray_key, self.n = None, None, None, 0
         self.zone_key, self.zone_mask = None, None
         self.valid_hist, self.valid_key, self.valid_mn = None, None, None
+        self.persist_hist, self.persist_key, self.persist_mk = None, None, None
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self, spin_thread=True)
         out_qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE)
@@ -163,8 +170,31 @@ class DepthClipRelay(Node):
             drop[sparse] = nb < float(self.p("box_nb_factor")) * thr[sparse]
         return ~drop[inv]
 
+    def persist_filter(self, vox):
+        """persist "m/k": keep mask for hit voxels (unique ids) hit in >= m of the last k frames (incl. this one)."""
+        txt = str(self.p("persist")).strip()
+        if txt != self.persist_key:                                 # parameter changed: parse, restart history
+            self.persist_key, self.persist_mk, self.persist_hist = txt, None, None
+            if txt:
+                try:
+                    m, k = (int(x) for x in txt.split("/"))
+                    if not 1 <= m <= k:
+                        raise ValueError("need 1 <= m <= k")
+                    self.persist_mk, self.persist_hist = (m, k), deque(maxlen=k - 1)
+                    self.get_logger().info(f"persist: hit voxel used if hit in >= {m} of the last {k} frames")
+                except ValueError as ex:
+                    self.get_logger().error(f"persist ignored (format 'm/k', e.g. '2/3'): {ex}")
+        if self.persist_mk is None:
+            return np.ones(len(vox), bool)
+        cnt = np.ones(len(vox), np.int32)                           # hit in this frame
+        for prev in self.persist_hist:
+            cnt += np.isin(vox, prev, assume_unique=True)
+        self.persist_hist.append(vox)                               # store ALL hits of this frame, not only the kept ones
+        return cnt >= self.persist_mk[0]
+
     def dedup(self, pts, far, res, header):
-        """Keep one real point per voxel of the octomap grid (in map_frame); hits and far points separately."""
+        """Keep one real point per voxel of the octomap grid (in map_frame); hits and far points separately.
+        Returns (points, far flags, voxel ids) or None without TF."""
         # The TF only groups points into voxels (the points themselves are not moved), so a slightly
         # older TF is fine: use the image time if available, otherwise the latest TF. Never block.
         tf = None
@@ -184,9 +214,9 @@ class DepthClipRelay(Node):
                         [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]], dtype=np.float32)
         t = np.array([tf.translation.x, tf.translation.y, tf.translation.z], dtype=np.float32)
         key = np.floor((pts @ rot.T + t) / res).astype(np.int64) + (1 << 19)   # octomap grid cell (20 bit / axis)
-        h = (((key[:, 0] << 20) | key[:, 1]) << 20 | key[:, 2]) << 1 | far     # + hit/far flag
-        _, idx = np.unique(h, return_index=True)
-        return pts[idx]
+        vox = ((key[:, 0] << 20) | key[:, 1]) << 20 | key[:, 2]               # voxel id in map_frame
+        _, idx = np.unique(vox << 1 | far, return_index=True)                  # + hit/far flag
+        return pts[idx], far[idx], vox[idx]
 
     def on_image(self, msg):
         self.n += 1
@@ -218,9 +248,15 @@ class DepthClipRelay(Node):
             pts, far_pts = pts[ok], far_pts[ok]
         res = float(self.p("dedup_resolution"))
         if res > 0:
-            pts = self.dedup(pts, far_pts, res, msg.header)
-            if pts is None:
+            out = self.dedup(pts, far_pts, res, msg.header)
+            if out is None:
                 return
+            pts, far_pts, vox = out
+            ok = np.ones(len(pts), bool)
+            ok[~far_pts] = self.persist_filter(vox[~far_pts])         # dropped hit = no voxel, no clearing ray
+            pts = pts[ok]
+        elif str(self.p("persist")).strip():
+            self.get_logger().warn("persist ignored: needs dedup_resolution > 0", throttle_duration_sec=5.0)
 
         cloud = PointCloud2(header=msg.header, height=1, width=len(pts), is_bigendian=False,
                             point_step=12, row_step=12 * len(pts), is_dense=True,

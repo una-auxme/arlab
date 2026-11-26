@@ -23,7 +23,26 @@ Out: /camera_gripper/depth_clipped/points       PointCloud2 xyz, depth optical f
      /camera_gripper/depth_clipped/image_rect_raw + camera_info  (far pixels -> 0; for viewing/debug)
 frame_skip=n publishes every n-th camera frame (camera: 30 Hz).
 far_mode=free (default) clears in front of far background; far_mode=zero drops far pixels (old behaviour).
+
+Hand / held-object filter (both off by default). The camera is rigidly mounted above the Mia hand, so the hand and
+any held object always appear in the same image region and close to the camera. Their pixels give real hand points
+(which slip through MoveIt's self-filter) and sporadic random depths (the hand is inside the D435 minimum range),
+which become ghost voxels behind the hand. Dropped pixels are removed COMPLETELY (no voxel and no clearing ray):
+their readings are meaningless, a clearing ray would erase real voxels behind the hand.
+near_clip  [m]  drop pixels with optical-axis depth z < near_clip (0 = off).
+hand_zone  str  drop pixels inside polygon(s) in RAW camera image coordinates (848x480, independent of stride),
+                "u,v u,v u,v ...", several polygons separated by ";"  ("" = off). Changeable at runtime.
+min_valid  str  "m/n": use a pixel only if it was valid in >= m of the last n processed frames ("" = off).
+                Real surfaces are valid in almost every frame; the hand pixels are mostly invalid and only give
+                sporadic random depths, so this drops them without a fixed image region. Counted on the raw
+                sensor validity (before near_clip / hand_zone). Cost: pixels that were invalid before need m frames.
+box_size        [m]  box density filter on the hit points (0 = off): points are sorted into boxes of this edge
+                     length (camera frame). A box with fewer than box_min_points / r^2 points (r = box range in m,
+                     min 0.3; i.e. box_min_points is the threshold at 1 m) is sparse; if its 26 neighbour boxes hold
+box_min_points       together fewer than box_nb_factor * that threshold, its points are dropped completely.
+box_nb_factor        Offline test 26.11.: removes ghosts only at the cost of real points (esp. small/near ones).
 """
+from collections import deque
 import numpy as np, rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
@@ -37,9 +56,13 @@ class DepthClipRelay(Node):
         super().__init__("depth_clip_relay")
         for name, default in (("max_range", 2.0), ("far_margin", 0.05), ("far_mode", "free"),
                               ("stride", 2), ("frame_skip", 2),
-                              ("dedup_resolution", 0.02), ("map_frame", "world")):
+                              ("dedup_resolution", 0.02), ("map_frame", "world"),
+                              ("near_clip", 0.0), ("hand_zone", ""), ("min_valid", ""),
+                              ("box_size", 0.0), ("box_min_points", 50.0), ("box_nb_factor", 6.0)):
             self.declare_parameter(name, default)
         self.info, self.rays, self.ray_key, self.n = None, None, None, 0
+        self.zone_key, self.zone_mask = None, None
+        self.valid_hist, self.valid_key, self.valid_mn = None, None, None
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self, spin_thread=True)
         out_qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE)
@@ -65,6 +88,80 @@ class DepthClipRelay(Node):
             u, v = np.meshgrid(np.arange(msg.width), np.arange(msg.height))
             self.rays = np.dstack(((u - k[2]) / k[0], (v - k[5]) / k[4], np.ones(u.shape))).astype(np.float32)  # z = 1
         self.info = msg
+
+    def zone(self, shape, s):
+        """Mask (strided image) of the pixels inside the hand_zone polygons, None if no zone. Cached until it changes."""
+        txt = str(self.p("hand_zone")).strip()
+        key = (txt, shape, s)
+        if key != self.zone_key:
+            self.zone_key, self.zone_mask = key, None
+            try:
+                polys = [np.array([[float(c) for c in pt.split(",")] for pt in poly.split()])
+                         for poly in txt.split(";") if poly.strip()]
+                if any(P.ndim != 2 or P.shape[1] != 2 or len(P) < 3 for P in polys):
+                    raise ValueError("each polygon needs >= 3 points 'u,v'")
+            except ValueError as ex:
+                self.get_logger().error(f"hand_zone ignored (format 'u,v u,v u,v;...'): {ex}")
+                return None
+            if polys:
+                v, u = np.mgrid[0:shape[0], 0:shape[1]] * s          # raw-image coordinates of the strided pixels
+                m = np.zeros(shape, bool)
+                for P in polys:                                     # even-odd rule
+                    inside = np.zeros(shape, bool)
+                    for (x1, y1), (x2, y2) in zip(P, np.roll(P, -1, axis=0)):
+                        if y1 != y2:
+                            inside ^= ((y1 > v) != (y2 > v)) & (u < x1 + (v - y1) * (x2 - x1) / (y2 - y1))
+                    m |= inside
+                self.zone_mask = m
+                self.get_logger().info(f"hand_zone: {len(polys)} polygon(s), {m.mean() * 100:.1f} % of the image dropped")
+        return self.zone_mask
+
+    def valid_filter(self, z):
+        """min_valid "m/n": set pixels to 0 that were valid (raw) in fewer than m of the last n frames. In place."""
+        txt = str(self.p("min_valid")).strip()
+        if txt != self.valid_key:                                   # parameter changed: parse, restart history
+            self.valid_key, self.valid_mn, self.valid_hist = txt, None, None
+            if txt:
+                try:
+                    m, n = (int(x) for x in txt.split("/"))
+                    if not 1 <= m <= n:
+                        raise ValueError("need 1 <= m <= n")
+                    self.valid_mn = (m, n)
+                    self.get_logger().info(f"min_valid: pixel used if valid in >= {m} of the last {n} frames")
+                except ValueError as ex:
+                    self.get_logger().error(f"min_valid ignored (format 'm/n', e.g. '6/8'): {ex}")
+        if self.valid_mn is None:
+            return
+        m, n = self.valid_mn
+        if self.valid_hist is None or self.valid_hist[0].shape != z.shape:
+            self.valid_hist = deque(maxlen=n)
+        self.valid_hist.append(z > 0)
+        z[np.count_nonzero(np.stack(self.valid_hist), axis=0) < m] = 0    # during the first m-1 frames: all dropped
+
+    def box_filter(self, P):
+        """Keep mask for hit points P (N,3, camera frame): drop points in sparse boxes with sparse neighbourhood."""
+        box = float(self.p("box_size"))
+        if box <= 0 or len(P) == 0:
+            return np.ones(len(P), bool)
+        k = np.floor(P / box).astype(np.int64) + (1 << 20)
+        hsh = (k[:, 0] << 42) | (k[:, 1] << 21) | k[:, 2]
+        u, inv, cnt = np.unique(hsh, return_inverse=True, return_counts=True)
+        ck = np.stack([(u >> 42) & 0x1FFFFF, (u >> 21) & 0x1FFFFF, u & 0x1FFFFF], 1)
+        r = np.linalg.norm((ck - (1 << 20) + 0.5) * box, axis=1)
+        thr = np.maximum(float(self.p("box_min_points")) / np.maximum(r, 0.3) ** 2, 1.0)   # expected density ~ 1/r^2
+        sparse = cnt < thr
+        drop = np.zeros(len(u), bool)
+        if sparse.any():
+            sk, nb = ck[sparse], np.zeros(int(sparse.sum()))
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for dz in (-1, 0, 1):
+                        if dx or dy or dz:
+                            qh = ((sk[:, 0] + dx) << 42) | ((sk[:, 1] + dy) << 21) | (sk[:, 2] + dz)
+                            i = np.clip(np.searchsorted(u, qh), 0, len(u) - 1)
+                            nb += np.where(u[i] == qh, cnt[i], 0)
+            drop[sparse] = nb < float(self.p("box_nb_factor")) * thr[sparse]
+        return ~drop[inv]
 
     def dedup(self, pts, far, res, header):
         """Keep one real point per voxel of the octomap grid (in map_frame); hits and far points separately."""
@@ -100,6 +197,13 @@ class DepthClipRelay(Node):
         if d.shape != self.rays.shape[:2]:
             return
         z = d.astype(np.float32) * 0.001
+        self.valid_filter(z)                                 # sporadic readings (mostly-invalid pixels) -> as invalid
+        near = float(self.p("near_clip"))
+        if near > 0:
+            z[z < near] = 0                                  # hand / held object in front of the camera -> as invalid
+        zm = self.zone(z.shape, s)
+        if zm is not None:
+            z[zm] = 0                                        # hand / grasp region of the image -> as invalid
         pts = self.rays * z[..., None]                       # xyz in the optical frame
         rng = np.linalg.norm(pts, axis=2)
         far = rng > max_r
@@ -109,6 +213,9 @@ class DepthClipRelay(Node):
         else:
             keep = (z > 0) & ~far
         pts, far_pts = pts[keep], far[keep]
+        if float(self.p("box_size")) > 0:                    # box density filter, hit points only
+            ok = np.ones(len(pts), bool); ok[~far_pts] = self.box_filter(pts[~far_pts])
+            pts, far_pts = pts[ok], far_pts[ok]
         res = float(self.p("dedup_resolution"))
         if res > 0:
             pts = self.dedup(pts, far_pts, res, msg.header)
@@ -122,7 +229,7 @@ class DepthClipRelay(Node):
         cloud.data = pts.astype(np.float32).tobytes()
         self.pub_pts.publish(cloud)
 
-        img = d.copy(); img[(z > 0) & far] = 0                # clipped depth image, for viewing
+        img = d.copy(); img[(z == 0) | far] = 0               # clipped depth image, for viewing (dropped pixels -> 0)
         self.info.header = msg.header
         self.pub_info.publish(self.info)
         self.pub_img.publish(Image(header=msg.header, height=img.shape[0], width=img.shape[1], encoding="16UC1",

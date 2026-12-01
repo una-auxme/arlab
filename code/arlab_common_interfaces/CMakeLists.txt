@@ -51,6 +51,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/SafetyModule.msg"
   "msg/SafetyNode.msg"
   "msg/SafetyState.msg"
+  "msg/TtsOutput.msg"
 
   "action/MovementAction.action"
   "action/ManipulationAction.action"

@@ -29,7 +29,7 @@ import rclpy
 import rclpy.executors
 from arlab_common_interfaces.action import MovementAction, VisionSnapshotAction
 from arlab_common_interfaces.msg import VisionSnapshotResponse
-from arlab_knowledge_interfaces.srv import AddMap
+from arlab_knowledge_interfaces.srv import AddMap, GetPose
 from lifecycle_msgs.msg import State
 from lifecycle_msgs.srv import GetState
 from nav_msgs.msg import OccupancyGrid, Odometry
@@ -42,6 +42,10 @@ from std_srvs.srv import Trigger
 from arlab_knowledge_interfaces.msg import Result
 from arlab_common_interfaces.msg import SafetyNode, SafetyState
 from ament_index_python.packages import get_package_share_directory
+from geometry_msgs.msg import PoseStamped
+from nav2_msgs.action import NavigateToPose
+from action_msgs.msg import GoalStatus
+import tf2_ros
 
 
 class NavErr:
@@ -59,7 +63,13 @@ class NavErr:
     MAP_SAVE_FAILED = -30
     DB_SERVICE_UNAVAILABLE = -31
     DB_SAVE_FAILED = -32
+    DB_SERVICE_FAILED = -33
     ANNOTATE_SERVER_UNAVAILABLE = -40
+    NAV2_SERVER_UNAVAILABLE = -50
+    NAV2_GOAL_REJECTED = -51
+    NAV2_FAILED = -52
+    NAV2_CANCELLED = -53
+    NO_APPROACH_POSE = -54
 
 
 class NavigationOrchestrator(Node):
@@ -105,6 +115,13 @@ class NavigationOrchestrator(Node):
         self.declare_parameter("annotate_max_yaw_rate", 0.20)  # only fire when turning slower than this
         self.declare_parameter("annotate_server_timeout", 10.0)
 
+        # move to entity params
+        self.declare_parameter("nav_server_timeout", 10.0)
+        self.declare_parameter("get_pose_service", "/arlab/knowledge/get_pose")
+        self.declare_parameter("navigate_action", "/navigate_to_pose")
+        self.declare_parameter("robot_base_frame", "base_footprint")
+        self.declare_parameter("approach_distance", 0.0)  # m from entity center, 0 drives to the raw entity pose
+
         self.map_path = str(self.get_parameter("map_path").value)
         self.use_timestamp = bool(self.get_parameter("use_timestamp").value)
         self.save_to_database = bool(self.get_parameter("save_to_database").value)
@@ -137,6 +154,17 @@ class NavigationOrchestrator(Node):
         self._annotate_timer = None
         self._odom_sub = None
         self._snap_lock = threading.Lock()
+
+        # move to entity clients, etc
+        self.get_pose_service = str(self.get_parameter("get_pose_service").value)
+        self.navigate_action = str(self.get_parameter("navigate_action").value)
+        self.nav_server_timeout = float(self.get_parameter("nav_server_timeout").value)
+        self.get_pose_client = self.create_client(GetPose, self.get_pose_service, callback_group=self.service_group)
+        self.nav_client = ActionClient(self, NavigateToPose, self.navigate_action, callback_group=self.action_group)
+        self.tf_buffer = tf2_ros.Buffer()
+        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+        self.robot_base_frame = str(self.get_parameter("robot_base_frame").value)
+        self.approach_distance = float(self.get_parameter("approach_distance").value)
 
         # cache latest /map so map_save can send it to the knowledge base
         self.map_subscription = self.create_subscription(OccupancyGrid, self.map_topic, self.map_callback, 10)
@@ -278,6 +306,8 @@ class NavigationOrchestrator(Node):
                 err, msg = self.set_auto_annotate(enable, publish_status)
             elif cmd == "map_save":
                 err, msg = self.save_map(publish_status)
+            elif cmd == "move_to_entity":
+                err, msg = self.move_to_entity(goal_handle.request.entityid, goal_handle, publish_status)
             elif cmd == "stop_all":
                 publish_status("Stopping all navigation processes")
                 self.stop_all()
@@ -788,6 +818,159 @@ class NavigationOrchestrator(Node):
         speed = math.hypot(v.x, v.y)
         yaw_rate = abs(msg.twist.twist.angular.z)
         return p.x, p.y, yaw, speed, yaw_rate
+
+    # move to entity
+    def move_to_entity(self, entityid: int, goal_handle, publish_status) -> Tuple[int, str]:
+        """
+        Move to the pose of a knowledge base entity with Nav2.
+
+        Gets the entity pose via GetPose and sends it as NavigateToPose goal. If
+        `approach_distance` is > 0, a pose in front of the entity is used instead,
+        see `_approach_pose`. Needs Nav2 running, see `set_nav`. Blocks until Nav2
+        reports a result, see `_wait_for_nav_result`.
+
+        Args:
+            entityid (int): ID of the entity in the knowledge base.
+            goal_handle: The active action goal handle.
+            publish_status (Callable[[str], None]): Callback to publish feedback.
+
+        Returns:
+            Tuple:
+                - int: Error code (NavErr.OK on success)
+                - str: Status or error message
+        """
+        if not self.nav_client.wait_for_server(timeout_sec=self.nav_server_timeout):
+            return NavErr.NAV2_SERVER_UNAVAILABLE, "Nav2 action server not available"
+
+        if not self.get_pose_client.wait_for_service(timeout_sec=self.database_timeout):
+            return NavErr.DB_SERVICE_UNAVAILABLE, "GetPose service not available"
+
+        publish_status(f"Getting pose of entity {entityid}")
+        future = self.get_pose_client.call_async(GetPose.Request(entityid=entityid))
+        if not self._wait_for_future(future, self.database_timeout):
+            return NavErr.DB_SERVICE_UNAVAILABLE, "Timeout waiting for GetPose service"
+
+        resp = future.result()
+        if resp.result.result_type != Result.SUCCESS:
+            return NavErr.DB_SERVICE_FAILED, (
+                f"GetPose failed for entity {entityid} (result_type={resp.result.result_type}): {resp.result.error}"
+            )
+
+        if not resp.pose_reference_frame:
+            return NavErr.DB_SERVICE_FAILED, f"GetPose returned no pose_reference_frame for entity {entityid}"
+
+        entity_pose = PoseStamped()
+        entity_pose.header.frame_id = resp.pose_reference_frame
+        entity_pose.pose = resp.pose
+
+        goal = NavigateToPose.Goal()
+
+        if self.approach_distance > 0.0:
+            goal.pose = self._approach_pose(entity_pose)
+            if goal.pose is None:
+                return NavErr.NO_APPROACH_POSE, f"No approach pose for entity {entityid}"
+        else:
+            goal.pose = entity_pose
+
+        publish_status("Sending Nav2 goal.")
+        send_future = self.nav_client.send_goal_async(goal)
+        if not self._wait_for_future(send_future, self.nav_server_timeout):
+            return NavErr.NAV2_GOAL_REJECTED, "Timeout sending goal to Nav2"
+
+        nav_handle = send_future.result()
+        if not nav_handle.accepted:
+            return NavErr.NAV2_GOAL_REJECTED, "Nav2 goal rejected"
+
+        publish_status(f"Moving to entity {entityid}")
+        return self._wait_for_nav_result(nav_handle, goal_handle)
+
+    def _wait_for_future(self, future, timeout: float) -> bool:
+        """
+        Block until a future is done or the timeout expires.
+
+        Args:
+            future (Future): The future to wait for.
+            timeout (float): Maximum wait time in s.
+
+        Returns:
+            bool: True if the future is done, False on timeout.
+        """
+        done = threading.Event()
+        future.add_done_callback(lambda _: done.set())
+        return done.wait(timeout=timeout)
+
+    def _wait_for_nav_result(self, nav_handle, goal_handle) -> Tuple[int, str]:
+        """
+        Wait for the result of an accepted NavigateToPose goal.
+
+        Checks every 0.5 s if the MovementAction goal was cancelled or the Nav2
+        server is gone, so the goal cannot hang forever. A cancel is passed on to Nav2.
+
+        Args:
+            nav_handle (ClientGoalHandle): Handle of the accepted NavigateToPose goal.
+            goal_handle: The active action goal handle.
+
+        Returns:
+            Tuple:
+                - int: Error code (NavErr.OK on success)
+                - str: Status or error message
+        """
+        result_future = nav_handle.get_result_async()
+        done = threading.Event()
+        result_future.add_done_callback(lambda _: done.set())
+
+        while not done.wait(timeout=0.5):
+            if goal_handle.is_cancel_requested:
+                nav_handle.cancel_goal_async()
+                return NavErr.NAV2_CANCELLED, "MovementAction goal cancelled"
+            if not self.nav_client.server_is_ready():
+                return NavErr.NAV2_SERVER_UNAVAILABLE, "Nav2 server not available during navigation"
+
+        response = result_future.result()
+        if response.status == GoalStatus.STATUS_SUCCEEDED:
+            return NavErr.OK, "Goal reached"
+        if response.status == GoalStatus.STATUS_CANCELED:
+            return NavErr.NAV2_CANCELLED, "Nav2 goal cancelled"
+        return NavErr.NAV2_FAILED, (
+            f"Nav2 goal failed with status {response.status} (error_code={response.result.error_code}): {response.result.error_msg}"
+        )
+
+    def _approach_pose(self, entity_pose: PoseStamped) -> Optional[PoseStamped]:
+        """
+        Compute a pose `approach_distance` in front of the entity, facing it.
+
+        The pose lies on the line between robot and entity. Obstacles are not
+        checked, Nav2 fails if the pose is not reachable.
+
+        Args:
+            entity_pose (PoseStamped): The entity pose from the knowledge base.
+
+        Returns:
+            PoseStamped or None: The approach pose in the entity frame, None if the
+                robot pose is unknown or the robot is at the entity pose.
+        """
+        try:
+            tf = self.tf_buffer.lookup_transform(entity_pose.header.frame_id, self.robot_base_frame, rclpy.time.Time())
+        except Exception as e:
+            self.get_logger().error(f"Transform lookup failed: {e}")
+            return None
+
+        ex, ey = entity_pose.pose.position.x, entity_pose.pose.position.y
+        dx = tf.transform.translation.x - ex
+        dy = tf.transform.translation.y - ey
+        dist = math.hypot(dx, dy)
+        if dist < 1e-3:
+            self.get_logger().info("Already at entity pose, no approach needed.")
+            return None
+
+        approach = PoseStamped()
+        approach.header.frame_id = entity_pose.header.frame_id
+        approach.pose.position.x = ex + dx / dist * self.approach_distance
+        approach.pose.position.y = ey + dy / dist * self.approach_distance
+        yaw = math.atan2(-dy, -dx)  # face entity
+        approach.pose.orientation.z = math.sin(yaw / 2.0)
+        approach.pose.orientation.w = math.cos(yaw / 2.0)
+        return approach
 
     @staticmethod
     def _angle_diff(a: float, b: float) -> float:

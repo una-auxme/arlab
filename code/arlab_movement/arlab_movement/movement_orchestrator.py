@@ -122,7 +122,6 @@ class NavigationOrchestrator(Node):
         self.declare_parameter("robot_base_frame", "base_footprint")
         self.declare_parameter("approach_distance", 0.0)  # m from entity center, 0 drives to the raw entity pose
 
-
         self.map_path = str(self.get_parameter("map_path").value)
         self.use_timestamp = bool(self.get_parameter("use_timestamp").value)
         self.save_to_database = bool(self.get_parameter("save_to_database").value)
@@ -166,7 +165,6 @@ class NavigationOrchestrator(Node):
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
         self.robot_base_frame = str(self.get_parameter("robot_base_frame").value)
         self.approach_distance = float(self.get_parameter("approach_distance").value)
-
 
         # cache latest /map so map_save can send it to the knowledge base
         self.map_subscription = self.create_subscription(OccupancyGrid, self.map_topic, self.map_callback, 10)
@@ -861,7 +859,6 @@ class NavigationOrchestrator(Node):
         if not resp.pose_reference_frame:
             return NavErr.DB_SERVICE_FAILED, f"GetPose returned no pose_reference_frame for entity {entityid}"
 
-
         entity_pose = PoseStamped()
         entity_pose.header.frame_id = resp.pose_reference_frame
         entity_pose.pose = resp.pose
@@ -953,9 +950,7 @@ class NavigationOrchestrator(Node):
                 robot pose is unknown or the robot is at the entity pose.
         """
         try:
-            tf = self.tf_buffer.lookup_transform(
-                entity_pose.header.frame_id, self.robot_base_frame, rclpy.time.Time()
-            )
+            tf = self.tf_buffer.lookup_transform(entity_pose.header.frame_id, self.robot_base_frame, rclpy.time.Time())
         except Exception as e:
             self.get_logger().error(f"Transform lookup failed: {e}")
             return None
@@ -972,7 +967,7 @@ class NavigationOrchestrator(Node):
         approach.header.frame_id = entity_pose.header.frame_id
         approach.pose.position.x = ex + dx / dist * self.approach_distance
         approach.pose.position.y = ey + dy / dist * self.approach_distance
-        yaw = math.atan2(-dy, -dx) # face entity
+        yaw = math.atan2(-dy, -dx)  # face entity
         approach.pose.orientation.z = math.sin(yaw / 2.0)
         approach.pose.orientation.w = math.cos(yaw / 2.0)
         return approach

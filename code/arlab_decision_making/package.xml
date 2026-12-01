@@ -7,6 +7,9 @@
   <license>MIT</license>
   <buildtool_depend>ament_python</buildtool_depend>
   <exec_depend>rclpy</exec_depend>
+  <exec_depend>action_msgs</exec_depend>
+  <exec_depend>arlab_common_interfaces</exec_depend>
+  <exec_depend>arlab_knowledge_interfaces</exec_depend>
   <exec_depend>py_trees</exec_depend>
   <exec_depend>graphviz</exec_depend>
   <exec_depend>python3-pydot</exec_depend>

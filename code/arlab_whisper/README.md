@@ -27,7 +27,7 @@ The node can be started in two different ways:
 The node can be started directly using `ros2 run`. In this case, the default parameter values defined in the script are used.
 
 ```bash
-ros2 run arlab_whisper whisper_node
+ros2 run arlab_whisper whisper
 ```
 
 Alternatively, the node can be started using a ROS 2 launch file using `ros2 launch`. The launch file loads the parameters from a YAML configuration file and passes them to the node.

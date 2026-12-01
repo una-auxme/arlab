@@ -824,7 +824,22 @@ class NavigationOrchestrator(Node):
     # move to entity
     def move_to_entity(self, entityid: int, goal_handle, publish_status) -> Tuple[int, str]:
         """
-        TBD
+        Move to the pose of a knowledge base entity with Nav2.
+
+        Gets the entity pose via GetPose and sends it as NavigateToPose goal. If
+        `approach_distance` is > 0, a pose in front of the entity is used instead,
+        see `_approach_pose`. Needs Nav2 running, see `set_nav`. Blocks until Nav2
+        reports a result, see `_wait_for_nav_result`.
+
+        Args:
+            entityid (int): ID of the entity in the knowledge base.
+            goal_handle: The active action goal handle.
+            publish_status (Callable[[str], None]): Callback to publish feedback.
+
+        Returns:
+            Tuple:
+                - int: Error code (NavErr.OK on success)
+                - str: Status or error message
         """
         if not self.nav_client.wait_for_server(timeout_sec=self.nav_server_timeout):
             return NavErr.NAV2_SERVER_UNAVAILABLE, "Nav2 action server not available"
@@ -874,7 +889,14 @@ class NavigationOrchestrator(Node):
 
     def _wait_for_future(self, future, timeout: float) -> bool:
         """
-        TBD
+        Block until a future is done or the timeout expires.
+
+        Args:
+            future (Future): The future to wait for.
+            timeout (float): Maximum wait time in s.
+
+        Returns:
+            bool: True if the future is done, False on timeout.
         """
         done = threading.Event()
         future.add_done_callback(lambda _: done.set())
@@ -882,7 +904,19 @@ class NavigationOrchestrator(Node):
 
     def _wait_for_nav_result(self, nav_handle, goal_handle) -> Tuple[int, str]:
         """
-        TBD
+        Wait for the result of an accepted NavigateToPose goal.
+
+        Checks every 0.5 s if the MovementAction goal was cancelled or the Nav2
+        server is gone, so the goal cannot hang forever. A cancel is passed on to Nav2.
+
+        Args:
+            nav_handle (ClientGoalHandle): Handle of the accepted NavigateToPose goal.
+            goal_handle: The active action goal handle.
+
+        Returns:
+            Tuple:
+                - int: Error code (NavErr.OK on success)
+                - str: Status or error message
         """
         result_future = nav_handle.get_result_async()
         done = threading.Event()
@@ -906,7 +940,17 @@ class NavigationOrchestrator(Node):
 
     def _approach_pose(self, entity_pose: PoseStamped) -> Optional[PoseStamped]:
         """
-        TBD
+        Compute a pose `approach_distance` in front of the entity, facing it.
+
+        The pose lies on the line between robot and entity. Obstacles are not
+        checked, Nav2 fails if the pose is not reachable.
+
+        Args:
+            entity_pose (PoseStamped): The entity pose from the knowledge base.
+
+        Returns:
+            PoseStamped or None: The approach pose in the entity frame, None if the
+                robot pose is unknown or the robot is at the entity pose.
         """
         try:
             tf = self.tf_buffer.lookup_transform(

@@ -12,6 +12,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from std_msgs.msg import Bool, Int32MultiArray, String
 from std_srvs.srv import Trigger
+from arlab_common_interfaces.msg import TtsOutput
 
 from .bt_controller import BehaviorTreeController
 from .heartbeat_monitor import HeartbeatMonitor
@@ -51,7 +52,10 @@ class DecisionMaker(Node):
 
         logger = lambda message: self.get_logger().info(message)
         self.blackboard = BTBlackboard()
-        self.controller = BehaviorTreeController(task=task, blackboard=self.blackboard)
+        self.tts_publisher = self.create_publisher(TtsOutput, "tts_output", 10)
+        self.controller = BehaviorTreeController(
+            task=task, blackboard=self.blackboard, tts_publisher=self.tts_publisher
+        )
         if generate_graphs:
             try:
                 for path in export_graphs(task, graph_output_dir):

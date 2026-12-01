@@ -14,11 +14,12 @@ class BehaviorTreeController:
         "pick_and_place": pick_and_place.create_tree,
     }
 
-    def __init__(self, task: str, blackboard: BTBlackboard):
+    def __init__(self, task: str, blackboard: BTBlackboard, tts_publisher=None):
         if task not in self.BUILDERS:
             raise ValueError(f"Unknown task '{task}'; use laundry/pick_and_place")
         self.task = task
         self.blackboard = blackboard
+        self.tts_publisher = tts_publisher
         self.tree = None
         self.is_paused = False
 
@@ -38,6 +39,7 @@ class BehaviorTreeController:
                     "checkpoint retained instead of skipping the entire task"
                 )
         self.tree = py_trees.trees.BehaviourTree(root)
+        self.tree.setup(tts_publisher=self.tts_publisher)
         self.is_paused = False
 
     def tick(self) -> str:

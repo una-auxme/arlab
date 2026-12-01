@@ -10,15 +10,27 @@ class Text_to_speech(py_trees.behaviour.Behaviour):
         self.ACTION_ID = action_id
         self.OUTPUT = text_output
 
-        self.publisher = self.create_publisher(TtsOutput, 'tts_output', 10)
+        self.publisher = None
 
         self.bb = self.attach_blackboard_client(name=action_id)
         self.bb.register_key('memory_process_name', access=Access.WRITE)
         self.bb.register_key('memory_action_name', access=Access.WRITE)
 
+    def setup(self, **kwargs):
+        self.publisher = kwargs.get("tts_publisher")
+
     def update(self):
         self.bb.memory_process_name = self.PROCESS_ID
         self.bb.memory_action_name = self.ACTION_ID
-        self.publisher.publish(self.OUTPUT)
+        if self.publisher is None:
+            self.logger.info(self.OUTPUT)  # Offline demo without ROS.
+        else:
+            msg = TtsOutput()
+            msg.output = self.OUTPUT
+            try:
+                self.publisher.publish(msg)
+            except Exception as exc:
+                self.logger.error(f"TTS publish failed: {exc}")
+                return Status.FAILURE
         return Status.SUCCESS
 

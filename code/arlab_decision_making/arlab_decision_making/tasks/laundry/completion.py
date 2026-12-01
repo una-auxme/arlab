@@ -1,55 +1,29 @@
-"""Completion (PDF): editable per-action py_trees behaviours.
-Each update() writes the current process/action to the shared Blackboard.
-This is a non-driving prototype; every real ROS step must be implemented."""
+"""Announce task completion after the preceding processes succeed."""
 
 import py_trees
-from py_trees.common import Access, Status
-from ...resume_conditions import with_action_resume, with_process_resume
+from ..prototype_actions.text_to_speech import Text_to_speech
+from ...resume_conditions import (
+    ACTION_DESCRIPTIONS, with_action_resume, with_process_resume,
+)
 
 PROCESS_ID = 'laundry.complete'
 
 
-class AnnounceTaskCompletion(py_trees.behaviour.Behaviour):
-    """PDF state: Announce-Task-Completion."""
-
-    PROCESS_ID = PROCESS_ID
-    ACTION_ID = 'laundry.complete.announce_task_completion'
-
-    def __init__(self):
-        super().__init__(name='Announce Task Completion')
-        self.bb = py_trees.blackboard.Client(name='laundry:AnnounceTaskCompletion')
-        self.bb.register_key("memory_process_name", access=Access.WRITE)
-        self.bb.register_key("memory_action_name", access=Access.WRITE)
-        self._ticks = 0
-
-    def initialise(self):
-        self._ticks = 0
-
-    def update(self):
-        self.bb.memory_process_name = self.PROCESS_ID
-        self.bb.memory_action_name = self.ACTION_ID
-
-        # TODO: Send task completion announcement and verify completion.
-        # Nur für den Strukturtest: nach 2 Ticks erfolgreich.
-        # Bei echter ROS-Integration durch Ergebnisprüfung ersetzen.
-        self._ticks += 1
-        if self._ticks < 2:
-            return Status.RUNNING
-        self.logger.info(f'{self.ACTION_ID} Succeeded')
-        return Status.SUCCESS
-
-    def terminate(self, new_status):
-        pass
-
-
 def create_process():
-    """Build Completion as an ordered py_trees sequence."""
     sequence = py_trees.composites.Sequence(
         name='Completion',
         memory=True,
         children=[
-            with_action_resume(AnnounceTaskCompletion()),
+            with_action_resume(
+                Text_to_speech(
+                    name="Announce Task Completion",
+                    process_id=PROCESS_ID,
+                    action_id=PROCESS_ID + ".announce_task_completion",
+                    text_output=ACTION_DESCRIPTIONS[
+                        PROCESS_ID + ".announce_task_completion"
+                    ],
+                )
+            ),
         ],
     )
     return with_process_resume(PROCESS_ID, sequence)
-

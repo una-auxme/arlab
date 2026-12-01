@@ -27,7 +27,7 @@ from moshi.models.tts import (
 from moshi.utils.compile import no_compile
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.node import Node
-from std_msgs.msg import String
+from arlab_common_interfaces.msg import TtsOutput
 
 from .moshi_tts_gen import TTSGen
 
@@ -172,7 +172,7 @@ class MoshiTTS(Node):
         self._start_tts_model()
 
         self.create_subscription(
-            String,
+            TtsOutput,
             topic="tts_output",
             callback=self._tts_output_sub_callback,
             qos_profile=10,
@@ -331,7 +331,7 @@ class MoshiTTS(Node):
         """
         self.audio_output_stream.start()
 
-    def _tts_output_sub_callback(self, msg: String):
+    def _tts_output_sub_callback(self, msg: TtsOutput):
         """Callback for text-to-speech output topic subscription.
 
         Receives text messages on the "tts_output" topic, splits them into sentences,
@@ -341,7 +341,7 @@ class MoshiTTS(Node):
         Args:
             msg (String): ROS2 String message containing text to convert to speech.
         """
-        data = msg.data
+        data = msg.output
         self.get_logger().info(f"TTS: {data}")
         sentences = deque(split_into_sentences(data))
         if len(sentences) > 0 and len(self.sentence_buffer) > 0:

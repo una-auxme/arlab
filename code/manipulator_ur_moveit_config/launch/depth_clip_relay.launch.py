@@ -1,7 +1,10 @@
 """
 Launch file: depth_clip_relay.launch.py
 Package: manipulator_ur_moveit_config
-Maintainer: Christopher Müller <christopher.mueller@uni-a.de>
+Maintainer:
+    Christopher Müller <christopher.mueller@uni-a.de>
+    Julian Schropp <julian-schropp@web.de>
+    Marc Stumpp <marc.stumpp@uni-a.de>
 
 Starts depth_clip_relay.py with the parameters from config/depth_clip_relay.yaml. The node turns the
 gripper camera depth image into the point cloud that MoveIt's octomap reads (config/sensor3D.yaml).

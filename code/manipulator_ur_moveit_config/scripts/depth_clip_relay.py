@@ -11,6 +11,8 @@ Launch with:
 
 Maintainers:
     Christopher Müller <christopher.mueller@uni-a.de>
+    Julian Schropp <julian-schropp@web.de>
+    Marc Stumpp <marc.stumpp@uni-a.de>
 """
 from collections import deque
 import numpy as np, rclpy

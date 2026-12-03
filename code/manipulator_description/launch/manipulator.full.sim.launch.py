@@ -106,6 +106,7 @@ def launch_setup(context, *args, **kwargs):
             "launch_rviz_moveit": launch_rviz_moveit,
             "launch_servo": launch_servo,
             "publish_robot_description_semantic": publish_robot_description_semantic,
+            "launch_depth_relay": "true",
         }.items(),
     )
 

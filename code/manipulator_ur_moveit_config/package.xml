@@ -37,6 +37,11 @@
   <exec_depend>manipulator_description</exec_depend>
   <exec_depend>trac_ik</exec_depend>
   <exec_depend>trac_ik_kinematics_plugin</exec_depend>
+  <!-- scripts/depth_clip_relay.py -->
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

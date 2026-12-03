@@ -34,9 +34,10 @@ from pathlib import Path
 import yaml
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, RegisterEventHandler
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, RegisterEventHandler
 from launch.conditions import IfCondition
 from launch.event_handlers import OnProcessExit
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import (
     LaunchConfiguration,
     PathJoinSubstitution,
@@ -88,6 +89,11 @@ def declare_arguments():
             ),
             DeclareLaunchArgument("launch_servo", default_value="false", description="Launch Servo?"),
             DeclareLaunchArgument(
+                "launch_depth_relay",
+                default_value="true",
+                description="Launch depth_clip_relay (depth image -> point cloud for the octomap, see sensor3D.yaml)",
+            ),
+            DeclareLaunchArgument(
                 "use_sim_time",
                 default_value="true",
                 description="Using or not time from simulation",
@@ -106,6 +112,7 @@ def generate_launch_description():
     ur_type = LaunchConfiguration("ur_type")
     warehouse_sqlite_path = LaunchConfiguration("warehouse_sqlite_path")
     launch_servo = LaunchConfiguration("launch_servo")
+    launch_depth_relay = LaunchConfiguration("launch_depth_relay")
     use_sim_time = LaunchConfiguration("use_sim_time")
     publish_robot_description_semantic = LaunchConfiguration("publish_robot_description_semantic")
 
@@ -178,6 +185,16 @@ def generate_launch_description():
             },
         ],
     )
+
+    # Feeds the octomap (sensor3D.yaml); independent of robot_description, so it starts right away.
+    depth_relay_launch = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            PathJoinSubstitution([FindPackageShare("manipulator_ur_moveit_config"), "launch", "depth_clip_relay.launch.py"])
+        ),
+        launch_arguments={"use_sim_time": use_sim_time}.items(),
+        condition=IfCondition(launch_depth_relay),
+    )
+    ld.add_action(depth_relay_launch)
 
     ld.add_action(
         RegisterEventHandler(

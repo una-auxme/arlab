@@ -1,14 +1,14 @@
-"""Launch file: depth_clip_relay.launch.py
+"""
+Launch file: depth_clip_relay.launch.py
 Package: manipulator_ur_moveit_config
+Maintainer: Christopher Müller <christopher.mueller@uni-a.de>
 
-Starts depth_clip_relay.py, which turns the gripper camera depth image into the range-limited
-point cloud /camera_gripper/depth_clipped/points that MoveIt's octomap reads (config/sensor3D.yaml).
+Starts depth_clip_relay.py with the parameters from config/depth_clip_relay.yaml. The node turns the
+gripper camera depth image into the point cloud that MoveIt's octomap reads (config/sensor3D.yaml).
 
-Included by ur_moveit.launch.py (argument launch_depth_relay). Can also be started on its own,
-e.g. to restart the relay while tuning its filters without restarting move_group.
-
-Needs: the camera topics /camera_gripper/depth/{image_rect_raw,camera_info} and the TF
-world -> camera_gripper_depth_optical_frame (arlab_calibration/gripper_camera_pose.launch.py).
+This file is typically not called directly, it is included by ur_moveit.launch.py (argument
+launch_depth_relay). Call it standalone to restart only the relay, e.g. while tuning its filters.
+Needs the gripper camera depth topics and the TF world -> camera_gripper_depth_optical_frame.
 """
 
 from launch import LaunchDescription
@@ -19,6 +19,11 @@ from launch_ros.substitutions import FindPackageShare
 
 
 def generate_launch_description():
+    """Declare the launch arguments and start the depth clip relay node.
+
+    Returns:
+        LaunchDescription containing the declared arguments and the relay node.
+    """
     use_sim_time = LaunchConfiguration("use_sim_time")
     depth_relay_params_file = LaunchConfiguration("depth_relay_params_file")
 

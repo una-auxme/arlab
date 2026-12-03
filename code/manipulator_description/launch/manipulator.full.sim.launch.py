@@ -6,6 +6,7 @@ It starts in one go:
 - Gazebo Sim with the mobile URDF (manipulator_mobile.urdf.xacro)
 - gz_ros2_control controllers for the UR arm
 - MoveIt move_group + MoveIt RViz for arm planning/execution
+- depth_clip_relay: gripper camera depth image -> point cloud for the octomap
 - Gazebo ↔ ROS 2 bridge for the mobile base and lidar
 - SLAM Toolbox (async)
 - Nav2 navigation stack

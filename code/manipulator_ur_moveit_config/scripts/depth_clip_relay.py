@@ -1,51 +1,16 @@
 #!/usr/bin/env python3
-"""Turn the RealSense depth image into a range-limited point cloud for MoveIt's octomap.
+"""Turn the gripper camera depth image into a range-limited point cloud for MoveIt's octomap.
 
-Why: the camera container runs without a depth clip, and MoveIt's DepthImageOctomapUpdater
-can't "clear without inserting" (far pixels either cast no ray or become phantom voxels).
-MoveIt's PointCloudOctomapUpdater can: it clips every point beyond its `max_range` to
-max_range itself and ray-casts it as free space only (no voxel, ray length capped). So the
-essential part is to KEEP pixels farther than max_range instead of zeroing them -> the space in
-front of an empty (>2 m) background gets cleared. They are additionally pulled in along their
-ray to max_range + far_margin; MoveIt treats them the same as the raw far points, but they
-then lie on one shell, which lets the de-duplication merge them. Invalid pixels (0) are dropped.
+The cloud is read by MoveIt's PointCloudOctomapUpdater (see config/sensor3D.yaml). Pixels beyond max_range are kept
+and pulled in to max_range + far_margin, so MoveIt only uses them to clear the space in front of a far background.
+The cloud is reduced to one point per octomap voxel. Optional filters (all off by default) remove ghost voxels caused
+by the Mia hand in front of the camera; dropped pixels give neither a voxel nor a clearing ray.
 
-De-duplication: many pixels hit the same octomap voxel. MoveIt (2.12.4) already merges points
-into a set of cell keys and casts one ray per unique cell, so this does not make ray casting
-cheaper. It reduces what comes before that merge: DDS transfer, the self-filter check and the
-per-point transform (gain not benchmarked). The cloud is reduced to one real point per voxel
-of the octomap grid in `map_frame` (dedup_resolution must equal octomap_resolution in
-sensor3D.yaml; 0 disables it). Hits and clearing-only points are de-duplicated separately.
-The cloud stays in the camera frame, since MoveIt uses the cloud frame as the ray origin.
+Launch with:
+    `ros2 launch manipulator_ur_moveit_config depth_clip_relay.launch.py`
 
-In : /camera_gripper/depth/image_rect_raw + camera_info       (848x480 @ 30 Hz, 16UC1 mm)
-Out: /camera_gripper/depth_clipped/points       PointCloud2 xyz, depth optical frame (424x240 @ 15 Hz)
-     /camera_gripper/depth_clipped/image_rect_raw + camera_info  (far pixels -> 0; for viewing/debug)
-frame_skip=n publishes every n-th camera frame (camera: 30 Hz).
-far_mode=free (default) clears in front of far background; far_mode=zero drops far pixels (old behaviour).
-
-Hand / held-object filter (both off by default). The camera is rigidly mounted above the Mia hand, so the hand and
-any held object always appear in the same image region and close to the camera. Their pixels give real hand points
-(which slip through MoveIt's self-filter) and sporadic random depths (the hand is inside the D435 minimum range),
-which become ghost voxels behind the hand. Dropped pixels are removed COMPLETELY (no voxel and no clearing ray):
-their readings are meaningless, a clearing ray would erase real voxels behind the hand.
-near_clip  [m]  drop pixels with optical-axis depth z < near_clip (0 = off).
-hand_zone  str  drop pixels inside polygon(s) in RAW camera image coordinates (848x480, independent of stride),
-                "u,v u,v u,v ...", several polygons separated by ";"  ("" = off). Changeable at runtime.
-min_valid  str  "m/n": use a pixel only if it was valid in >= m of the last n processed frames ("" = off).
-                Real surfaces are valid in almost every frame; the hand pixels are mostly invalid and only give
-                sporadic random depths, so this drops them without a fixed image region. Counted on the raw
-                sensor validity (before near_clip / hand_zone). Cost: pixels that were invalid before need m frames.
-box_size        [m]  box density filter on the hit points (0 = off): points are sorted into boxes of this edge
-                     length (camera frame). A box with fewer than box_min_points / r^2 points (r = box range in m,
-                     min 0.3; i.e. box_min_points is the threshold at 1 m) is sparse; if its 26 neighbour boxes hold
-box_min_points       together fewer than box_nb_factor * that threshold, its points are dropped completely.
-box_nb_factor        Offline test 26.11.: removes ghosts only at the cost of real points (esp. small/near ones).
-persist    str  "m/k": publish a hit voxel (octomap grid in map_frame) only if it was hit in >= m of the last k
-                processed frames, this one included ("" = off; needs dedup_resolution > 0). A random depth lands in a
-                different voxel each frame, a real surface in the same one. Dropped hits are removed completely (no
-                voxel, no clearing ray). Works on 3D points: not visible in the debug image. Cost: new obstacles
-                appear up to m-1 frames later; thin / intermittently seen objects may be lost.
+Maintainers:
+    Christopher Müller <christopher.mueller@uni-a.de>
 """
 from collections import deque
 import numpy as np, rclpy
@@ -57,6 +22,30 @@ from tf2_ros import Buffer, TransformListener
 
 
 class DepthClipRelay(Node):
+    """ROS2 node that relays the gripper camera depth image as a filtered point cloud.
+
+    Topic interface:
+        Input:  /camera_gripper/depth/image_rect_raw, /camera_gripper/depth/camera_info
+        Output: /camera_gripper/depth_clipped/points (PointCloud2, depth optical frame)
+                /camera_gripper/depth_clipped/image_rect_raw, camera_info (clipped image, debug only)
+
+    Parameters (all changeable at runtime):
+        max_range (float): Range limit in m, must equal max_range in sensor3D.yaml.
+        far_margin (float): Far pixels are pulled in to max_range + far_margin in m.
+        far_mode (str): "free" keeps far pixels for clearing, "zero" drops them.
+        stride (int): Use every stride-th pixel in u and v.
+        frame_skip (int): Process every frame_skip-th camera frame.
+        dedup_resolution (float): Voxel size in m, must equal octomap_resolution; 0 = off.
+        map_frame (str): Frame of the voxel grid, must equal octomap_frame.
+        near_clip (float): Drop pixels closer than this in m; 0 = off.
+        hand_zone (str): Drop pixels inside polygons "u,v u,v u,v;..." (raw 848x480 image); "" = off.
+        min_valid (str): "m/n": use a pixel only if valid in >= m of the last n frames; "" = off.
+        box_size (float): Box edge length in m of the density filter on hit points; 0 = off.
+        box_min_points (float): Box filter: min. points per box at 1 m range (scaled with 1/r^2).
+        box_nb_factor (float): Box filter: min. points in the 26 neighbour boxes, as multiple of that threshold.
+        persist (str): "m/k": keep a hit voxel only if hit in >= m of the last k frames; needs dedup; "" = off.
+    """
+
     def __init__(self):
         super().__init__("depth_clip_relay")
         for name, default in (("max_range", 2.0), ("far_margin", 0.05), ("far_mode", "free"),
@@ -80,9 +69,11 @@ class DepthClipRelay(Node):
         self.create_subscription(Image, "/camera_gripper/depth/image_rect_raw", self.on_image, qos_profile_sensor_data)
 
     def p(self, name):
+        """Return the current value of parameter `name`."""
         return self.get_parameter(name).value
 
     def on_info(self, msg):
+        """Scale the camera info to the strided image and cache the pixel rays."""
         s = int(self.p("stride"))
         msg.width, msg.height = -(-msg.width // s), -(-msg.height // s)   # = size of d[::s, ::s]
         k, p = list(msg.k), list(msg.p)
@@ -97,7 +88,15 @@ class DepthClipRelay(Node):
         self.info = msg
 
     def zone(self, shape, s):
-        """Mask (strided image) of the pixels inside the hand_zone polygons, None if no zone. Cached until it changes."""
+        """Return the hand_zone mask of the strided image.
+
+        Args:
+            shape (tuple): Shape of the strided image.
+            s (int): Stride.
+
+        Returns:
+            np.ndarray | None: True = pixel inside a polygon, None if hand_zone is empty or invalid.
+        """
         txt = str(self.p("hand_zone")).strip()
         key = (txt, shape, s)
         if key != self.zone_key:
@@ -124,7 +123,7 @@ class DepthClipRelay(Node):
         return self.zone_mask
 
     def valid_filter(self, z):
-        """min_valid "m/n": set pixels to 0 that were valid (raw) in fewer than m of the last n frames. In place."""
+        """Set pixels to 0 that were valid in fewer than m of the last n frames (min_valid, in place)."""
         txt = str(self.p("min_valid")).strip()
         if txt != self.valid_key:                                   # parameter changed: parse, restart history
             self.valid_key, self.valid_mn, self.valid_hist = txt, None, None
@@ -146,7 +145,14 @@ class DepthClipRelay(Node):
         z[np.count_nonzero(np.stack(self.valid_hist), axis=0) < m] = 0    # during the first m-1 frames: all dropped
 
     def box_filter(self, P):
-        """Keep mask for hit points P (N,3, camera frame): drop points in sparse boxes with sparse neighbourhood."""
+        """Return the keep mask of the box density filter.
+
+        Args:
+            P (np.ndarray): Hit points (N, 3) in the camera frame.
+
+        Returns:
+            np.ndarray: False = point in a sparse box with sparse neighbourhood.
+        """
         box = float(self.p("box_size"))
         if box <= 0 or len(P) == 0:
             return np.ones(len(P), bool)
@@ -171,7 +177,14 @@ class DepthClipRelay(Node):
         return ~drop[inv]
 
     def persist_filter(self, vox):
-        """persist "m/k": keep mask for hit voxels (unique ids) hit in >= m of the last k frames (incl. this one)."""
+        """Return the keep mask of the persist filter and store this frame's hit voxels.
+
+        Args:
+            vox (np.ndarray): Unique voxel ids of the hit points.
+
+        Returns:
+            np.ndarray: True = voxel hit in >= m of the last k frames.
+        """
         txt = str(self.p("persist")).strip()
         if txt != self.persist_key:                                 # parameter changed: parse, restart history
             self.persist_key, self.persist_mk, self.persist_hist = txt, None, None
@@ -193,8 +206,11 @@ class DepthClipRelay(Node):
         return cnt >= self.persist_mk[0]
 
     def dedup(self, pts, far, res, header):
-        """Keep one real point per voxel of the octomap grid (in map_frame); hits and far points separately.
-        Returns (points, far flags, voxel ids) or None without TF."""
+        """Keep one point per octomap voxel in map_frame, hit and far points separately.
+
+        Returns:
+            tuple | None: (points, far flags, voxel ids), None if the TF is missing.
+        """
         # The TF only groups points into voxels (the points themselves are not moved), so a slightly
         # older TF is fine: use the image time if available, otherwise the latest TF. Never block.
         tf = None
@@ -219,6 +235,7 @@ class DepthClipRelay(Node):
         return pts[idx], far[idx], vox[idx]
 
     def on_image(self, msg):
+        """Filter one depth frame and publish the point cloud and the clipped image."""
         self.n += 1
         if self.info is None or self.n % int(self.p("frame_skip")) or msg.encoding != "16UC1":
             return
@@ -273,6 +290,7 @@ class DepthClipRelay(Node):
 
 
 def main():
+    """Initialize ROS and spin the depth clip relay node."""
     rclpy.init()
     rclpy.spin(DepthClipRelay())
 

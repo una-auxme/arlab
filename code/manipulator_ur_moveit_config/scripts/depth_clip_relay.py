@@ -40,7 +40,6 @@ class DepthClipRelay(Node):
         dedup_resolution (float): Voxel size in m, must equal octomap_resolution; 0 = off.
         map_frame (str): Frame of the voxel grid, must equal octomap_frame.
         near_clip (float): Drop pixels closer than this in m; 0 = off.
-        hand_zone (str): Drop pixels inside polygons "u,v u,v u,v;..." (raw 848x480 image); "" = off.
         min_valid (str): "m/n": use a pixel only if valid in >= m of the last n frames; "" = off.
         box_size (float): Box edge length in m of the density filter on hit points; 0 = off.
         box_min_points (float): Box filter: min. points per box at 1 m range (scaled with 1/r^2).
@@ -53,12 +52,11 @@ class DepthClipRelay(Node):
         for name, default in (("max_range", 2.0), ("far_margin", 0.05), ("far_mode", "free"),
                               ("stride", 2), ("frame_skip", 2),
                               ("dedup_resolution", 0.02), ("map_frame", "world"),
-                              ("near_clip", 0.0), ("hand_zone", ""), ("min_valid", ""),
+                              ("near_clip", 0.0), ("min_valid", ""),
                               ("box_size", 0.0), ("box_min_points", 50.0), ("box_nb_factor", 6.0),
                               ("persist", "")):
             self.declare_parameter(name, default)
         self.info, self.rays, self.ray_key, self.n = None, None, None, 0
-        self.zone_key, self.zone_mask = None, None
         self.valid_hist, self.valid_key, self.valid_mn = None, None, None
         self.persist_hist, self.persist_key, self.persist_mk = None, None, None
         self.tf_buffer = Buffer()
@@ -88,41 +86,6 @@ class DepthClipRelay(Node):
             u, v = np.meshgrid(np.arange(msg.width), np.arange(msg.height))
             self.rays = np.dstack(((u - k[2]) / k[0], (v - k[5]) / k[4], np.ones(u.shape))).astype(np.float32)  # z = 1
         self.info = msg
-
-    def zone(self, shape, s):
-        """Return the hand_zone mask of the strided image.
-
-        Args:
-            shape (tuple): Shape of the strided image.
-            s (int): Stride.
-
-        Returns:
-            np.ndarray | None: True = pixel inside a polygon, None if hand_zone is empty or invalid.
-        """
-        txt = str(self.p("hand_zone")).strip()
-        key = (txt, shape, s)
-        if key != self.zone_key:
-            self.zone_key, self.zone_mask = key, None
-            try:
-                polys = [np.array([[float(c) for c in pt.split(",")] for pt in poly.split()])
-                         for poly in txt.split(";") if poly.strip()]
-                if any(P.ndim != 2 or P.shape[1] != 2 or len(P) < 3 for P in polys):
-                    raise ValueError("each polygon needs >= 3 points 'u,v'")
-            except ValueError as ex:
-                self.get_logger().error(f"hand_zone ignored (format 'u,v u,v u,v;...'): {ex}")
-                return None
-            if polys:
-                v, u = np.mgrid[0:shape[0], 0:shape[1]] * s          # raw-image coordinates of the strided pixels
-                m = np.zeros(shape, bool)
-                for P in polys:                                     # even-odd rule
-                    inside = np.zeros(shape, bool)
-                    for (x1, y1), (x2, y2) in zip(P, np.roll(P, -1, axis=0)):
-                        if y1 != y2:
-                            inside ^= ((y1 > v) != (y2 > v)) & (u < x1 + (v - y1) * (x2 - x1) / (y2 - y1))
-                    m |= inside
-                self.zone_mask = m
-                self.get_logger().info(f"hand_zone: {len(polys)} polygon(s), {m.mean() * 100:.1f} % of the image dropped")
-        return self.zone_mask
 
     def valid_filter(self, z):
         """Set pixels to 0 that were valid in fewer than m of the last n frames (min_valid, in place)."""
@@ -250,9 +213,6 @@ class DepthClipRelay(Node):
         near = float(self.p("near_clip"))
         if near > 0:
             z[z < near] = 0                                  # hand / held object in front of the camera -> as invalid
-        zm = self.zone(z.shape, s)
-        if zm is not None:
-            z[zm] = 0                                        # hand / grasp region of the image -> as invalid
         pts = self.rays * z[..., None]                       # xyz in the optical frame
         rng = np.linalg.norm(pts, axis=2)
         far = rng > max_r

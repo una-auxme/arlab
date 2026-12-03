@@ -1,6 +1,6 @@
 # Parameters for scripts/depth_clip_relay.py (started by launch/depth_clip_relay.launch.py).
-# Values = the defaults in the script; see the DepthClipRelay class docstring for what each parameter does.
-# All ghost-voxel filters are off. All parameters can be changed at runtime with
+# See the DepthClipRelay class docstring for what each parameter does.
+# All parameters can be changed at runtime with
 # `ros2 param set /depth_clip_relay <name> <value>`, but a relay restart resets them to this file.
 depth_clip_relay:
   ros__parameters:
@@ -9,14 +9,13 @@ depth_clip_relay:
     far_mode: "free"
     stride: 2
     frame_skip: 2
-    dedup_resolution: 0.02    # must equal octomap_resolution in sensor3D.yaml (0 = off)
+    dedup_resolution: 0.0     # must equal octomap_resolution in sensor3D.yaml or be 0.0 (= off)
     map_frame: "world"        # must equal octomap_frame in sensor3D.yaml
 
-    # Ghost-voxel filters (all off)
-    near_clip: 0.0
-    hand_zone: ""
-    min_valid: ""
-    box_size: 0.0
-    box_min_points: 50.0
+    # Ghost-voxel filters
+    near_clip: 0.35
+    min_valid: "6/8"
+    box_size: 0.006
+    box_min_points: 10.0
     box_nb_factor: 6.0
-    persist: ""
+    persist: "6/8"

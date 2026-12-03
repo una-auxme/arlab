@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Publish fixed joint states for the Mia hand on /joint_states (stop-gap until the real hand driver runs).
 
-Why: manipulator.urdf.xacro contains the Mia hand. Without joint states for its joints,
+Why: manipulator_mobile.urdf.xacro contains the Mia hand. Without joint states for its joints,
 robot_state_publisher publishes no finger TFs and MoveIt considers the robot state incomplete
 (execution is refused). This node publishes the 4 actuated hand joints with a current stamp;
 the mimic joints (j_little_fle, j_ring_fle) are derived by robot_state_publisher / MoveIt.

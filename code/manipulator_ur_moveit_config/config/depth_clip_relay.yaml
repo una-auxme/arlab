@@ -8,14 +8,14 @@ depth_clip_relay:
     far_margin: 0.05
     far_mode: "free"
     stride: 2
-    frame_skip: 2
+    frame_skip: 1
     dedup_resolution: 0.0     # must equal octomap_resolution in sensor3D.yaml or be 0.0 (= off)
     map_frame: "world"        # must equal octomap_frame in sensor3D.yaml
 
     # Ghost-voxel filters
     near_clip: 0.35
     min_valid: "6/8"
-    box_size: 0.006
+    box_size: 0.06
     box_min_points: 10.0
     box_nb_factor: 6.0
-    persist: "6/8"
+    persist: ""

@@ -94,6 +94,18 @@
     fix_wheel_joints="true">
   </xacro:ranger_air_description>
 
+  <!-- Real robot: fix the mobile base to "world" (the base does not drive yet).
+       Octomap (sensor3D.yaml) and depth_clip_relay work in "world".
+       In simulation Gazebo moves the base and publishes odom -> ranger_base_link instead. -->
+  <xacro:unless value="${use_mock_hardware}">
+    <link name="world"/>
+    <joint name="world_to_ranger_base" type="fixed">
+      <parent link="world"/>
+      <child link="ranger_base_link"/>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+    </joint>
+  </xacro:unless>
+
   <xacro:if value="$(arg lock_base_tilt)">
     <!-- Anti-tip stabilisation for the mobile Gazebo setup.
          The mobile base is moved by gz-sim-velocity-control-system via /cmd_vel,

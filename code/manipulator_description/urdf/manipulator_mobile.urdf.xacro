@@ -322,12 +322,16 @@
     />
   </xacro:unless>
 
-  <!-- Mia hand ros2_control instance -->
-  <xacro:mia_hand_ros2_control
-    name="MiaHand"
-    prefix="$(arg prefix)"
-    serial_port="$(arg serial_port)"
-    use_mock_hardware="$(arg mia_use_mock_hardware)"
-  />
+  <!-- Mia hand ros2_control instance: simulation only.
+       On the real robot the hand is driven by mia_hand_driver (own node, own serial connection).
+       A ros2_control block here would be loaded into the UR controller manager and block its startup. -->
+  <xacro:if value="${use_mock_hardware}">
+    <xacro:mia_hand_ros2_control
+      name="MiaHand"
+      prefix="$(arg prefix)"
+      serial_port="$(arg serial_port)"
+      use_mock_hardware="$(arg mia_use_mock_hardware)"
+    />
+  </xacro:if>
 
 </robot>

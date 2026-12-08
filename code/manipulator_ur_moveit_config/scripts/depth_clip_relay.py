@@ -3,8 +3,8 @@
 
 The cloud is read by MoveIt's PointCloudOctomapUpdater (see config/sensor3D.yaml). Pixels beyond max_range are kept
 and pulled in to max_range + far_margin, so MoveIt only uses them to clear the space in front of a far background.
-The cloud is reduced to one point per octomap voxel. Optional filters (all off by default) remove ghost voxels caused
-by the Mia hand in front of the camera; dropped pixels give neither a voxel nor a clearing ray.
+Optionally, the cloud is reduced to one point per octomap voxel. Optional filters (set to 0 or "" to turn them off)
+remove ghost voxels caused by the Mia hand in front of the camera; dropped pixels give neither a voxel nor a clearing ray.
 
 Launch with:
     `ros2 launch manipulator_ur_moveit_config depth_clip_relay.launch.py`
@@ -44,21 +44,18 @@ class DepthClipRelay(Node):
         box_size (float): Box edge length in m of the density filter on hit points; 0 = off.
         box_min_points (float): Box filter: min. points per box at 1 m range (scaled with 1/r^2).
         box_nb_factor (float): Box filter: min. points in the 26 neighbour boxes, as multiple of that threshold.
-        persist (str): "m/k": keep a hit voxel only if hit in >= m of the last k frames; needs dedup; "" = off.
     """
 
     def __init__(self):
         super().__init__("depth_clip_relay")
         for name, default in (("max_range", 2.0), ("far_margin", 0.05), ("far_mode", "free"),
-                              ("stride", 2), ("frame_skip", 2),
-                              ("dedup_resolution", 0.02), ("map_frame", "world"),
-                              ("near_clip", 0.0), ("min_valid", ""),
-                              ("box_size", 0.0), ("box_min_points", 50.0), ("box_nb_factor", 6.0),
-                              ("persist", "")):
+                              ("stride", 2), ("frame_skip", 1),
+                              ("dedup_resolution", 0.0), ("map_frame", "world"),
+                              ("near_clip", 0.35), ("min_valid", "6/8"),
+                              ("box_size", 0.06), ("box_min_points", 10.0), ("box_nb_factor", 6.0)):
             self.declare_parameter(name, default)
         self.info, self.rays, self.ray_key, self.n = None, None, None, 0
         self.valid_hist, self.valid_key, self.valid_mn = None, None, None
-        self.persist_hist, self.persist_key, self.persist_mk = None, None, None
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self, spin_thread=True)
         out_qos = QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE)
@@ -141,40 +138,11 @@ class DepthClipRelay(Node):
             drop[sparse] = nb < float(self.p("box_nb_factor")) * thr[sparse]
         return ~drop[inv]
 
-    def persist_filter(self, vox):
-        """Return the keep mask of the persist filter and store this frame's hit voxels.
-
-        Args:
-            vox (np.ndarray): Unique voxel ids of the hit points.
-
-        Returns:
-            np.ndarray: True = voxel hit in >= m of the last k frames.
-        """
-        txt = str(self.p("persist")).strip()
-        if txt != self.persist_key:                                 # parameter changed: parse, restart history
-            self.persist_key, self.persist_mk, self.persist_hist = txt, None, None
-            if txt:
-                try:
-                    m, k = (int(x) for x in txt.split("/"))
-                    if not 1 <= m <= k:
-                        raise ValueError("need 1 <= m <= k")
-                    self.persist_mk, self.persist_hist = (m, k), deque(maxlen=k - 1)
-                    self.get_logger().info(f"persist: hit voxel used if hit in >= {m} of the last {k} frames")
-                except ValueError as ex:
-                    self.get_logger().error(f"persist ignored (format 'm/k', e.g. '2/3'): {ex}")
-        if self.persist_mk is None:
-            return np.ones(len(vox), bool)
-        cnt = np.ones(len(vox), np.int32)                           # hit in this frame
-        for prev in self.persist_hist:
-            cnt += np.isin(vox, prev, assume_unique=True)
-        self.persist_hist.append(vox)                               # store ALL hits of this frame, not only the kept ones
-        return cnt >= self.persist_mk[0]
-
     def dedup(self, pts, far, res, header):
         """Keep one point per octomap voxel in map_frame, hit and far points separately.
 
         Returns:
-            tuple | None: (points, far flags, voxel ids), None if the TF is missing.
+            tuple | None: (points, far flags), None if the TF is missing.
         """
         # The TF only groups points into voxels (the points themselves are not moved), so a slightly
         # older TF is fine: use the image time if available, otherwise the latest TF. Never block.
@@ -197,7 +165,7 @@ class DepthClipRelay(Node):
         key = np.floor((pts @ rot.T + t) / res).astype(np.int64) + (1 << 19)   # octomap grid cell (20 bit / axis)
         vox = ((key[:, 0] << 20) | key[:, 1]) << 20 | key[:, 2]               # voxel id in map_frame
         _, idx = np.unique(vox << 1 | far, return_index=True)                  # + hit/far flag
-        return pts[idx], far[idx], vox[idx]
+        return pts[idx], far[idx]
 
     def on_image(self, msg):
         """Filter one depth frame and publish the point cloud and the clipped image."""
@@ -230,12 +198,7 @@ class DepthClipRelay(Node):
             out = self.dedup(pts, far_pts, res, msg.header)
             if out is None:
                 return
-            pts, far_pts, vox = out
-            ok = np.ones(len(pts), bool)
-            ok[~far_pts] = self.persist_filter(vox[~far_pts])         # dropped hit = no voxel, no clearing ray
-            pts = pts[ok]
-        elif str(self.p("persist")).strip():
-            self.get_logger().warn("persist ignored: needs dedup_resolution > 0", throttle_duration_sec=5.0)
+            pts, far_pts = out
 
         cloud = PointCloud2(header=msg.header, height=1, width=len(pts), is_bigendian=False,
                             point_step=12, row_step=12 * len(pts), is_dense=True,

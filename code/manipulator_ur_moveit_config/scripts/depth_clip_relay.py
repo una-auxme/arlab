@@ -36,7 +36,7 @@ class DepthClipRelay(Node):
         super().__init__("depth_clip_relay")
         for name, default in (("max_range", 2.0), ("far_margin", 0.05), ("far_mode", "free"),
                               ("stride", 2), ("frame_skip", 2),
-                              ("dedup_resolution", 0.02), ("map_frame", "world")):
+                              ("dedup_resolution", 0.02), ("map_frame", "odom")):
             self.declare_parameter(name, default)
         self.info, self.rays, self.ray_key, self.n = None, None, None, 0
         self.tf_buffer = Buffer()
@@ -52,6 +52,8 @@ class DepthClipRelay(Node):
         return self.get_parameter(name).value
 
     def on_info(self, msg):
+
+        
         s = int(self.p("stride"))
         msg.width, msg.height = -(-msg.width // s), -(-msg.height // s)   # = size of d[::s, ::s]
         k, p = list(msg.k), list(msg.p)
@@ -63,23 +65,30 @@ class DepthClipRelay(Node):
             self.ray_key = key
             u, v = np.meshgrid(np.arange(msg.width), np.arange(msg.height))
             self.rays = np.dstack(((u - k[2]) / k[0], (v - k[5]) / k[4], np.ones(u.shape))).astype(np.float32)  # z = 1
+        
         self.info = msg
 
     def dedup(self, pts, far, res, header):
+        
+        
         """Keep one real point per voxel of the octomap grid (in map_frame); hits and far points separately."""
         # The TF only groups points into voxels (the points themselves are not moved), so a slightly
         # older TF is fine: use the image time if available, otherwise the latest TF. Never block.
         tf = None
+        
         for stamp in (Time.from_msg(header.stamp), Time()):
             try:
                 tf = self.tf_buffer.lookup_transform(self.p("map_frame"), header.frame_id, stamp).transform
                 break
             except Exception as ex:
                 err = ex
+        
         if tf is None:
             self.get_logger().warn(f"No TF {self.p('map_frame')} <- {header.frame_id}, skipping frame: {err}",
                                    throttle_duration_sec=5.0)
             return None
+
+     
         x, y, z, w = tf.rotation.x, tf.rotation.y, tf.rotation.z, tf.rotation.w
         rot = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
                         [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
@@ -91,6 +100,9 @@ class DepthClipRelay(Node):
         return pts[idx]
 
     def on_image(self, msg):
+
+        msg.header.frame_id="camera_gripper_simulated_voxel_frame"
+        self.get_logger().info("got image, doing math")
         self.n += 1
         if self.info is None or self.n % int(self.p("frame_skip")) or msg.encoding not in DEPTH_ENCODINGS:
             return
@@ -116,16 +128,22 @@ class DepthClipRelay(Node):
             if pts is None:
                 return
 
+        
+        self.get_logger().info("creating cloud")
+        
         cloud = PointCloud2(header=msg.header, height=1, width=len(pts), is_bigendian=False,
                             point_step=12, row_step=12 * len(pts), is_dense=True,
                             fields=[PointField(name=a, offset=4 * i, datatype=PointField.FLOAT32, count=1)
                                     for i, a in enumerate("xyz")])
         cloud.data = pts.astype(np.float32).tobytes()
+        self.get_logger().info("published cloud")
         self.pub_pts.publish(cloud)
 
+        self.get_logger().info("creating image")
         img = d.copy(); img[(z > 0) & far] = 0                # clipped depth image, for viewing
         self.info.header = msg.header
         self.pub_info.publish(self.info)
+        self.get_logger().info("sending image")
         self.pub_img.publish(Image(header=msg.header, height=img.shape[0], width=img.shape[1], encoding=msg.encoding,
                                    is_bigendian=msg.is_bigendian, step=img.shape[1] * img.itemsize,
                                    data=img.tobytes()))

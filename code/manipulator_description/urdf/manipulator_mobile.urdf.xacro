@@ -217,6 +217,9 @@
     </gazebo>
 
   
+
+
+
   <!-- Simple 2D lidar for SLAM/Nav2. It is mounted to the existing front_lidar_link. -->
     <gazebo reference="front_lidar_link">
       <sensor name="front_lidar" type="gpu_lidar">

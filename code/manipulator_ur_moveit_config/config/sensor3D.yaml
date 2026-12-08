@@ -1,6 +1,6 @@
 # Octomap voxel size [m] and the frame it is stored in
 octomap_resolution: 0.02
-octomap_frame: world
+octomap_frame: odom
 
 sensors:
   - camera_1_cloud

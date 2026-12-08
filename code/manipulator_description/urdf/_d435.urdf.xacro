@@ -112,6 +112,13 @@ aluminum peripherial evaluation case.
               <near>0.1</near>
               <far>10.0</far>
             </clip>
+               <!-- Gaussian noise -->
+             <!--<noise>
+              <type>gaussian</type>
+              <mean>0.0</mean>
+              <stddev>0.0005</stddev>
+            </noise>-->
+
           </camera>
           <!-- Approximate D435 stereo baseline -->
           <baseline>0.05</baseline>
@@ -127,7 +134,14 @@ aluminum peripherial evaluation case.
       </joint>
       <link name="${name}_simulated_color_frame"/>
 
-    
+
+     <joint name="${name}_simulated_voxel_joint" type="fixed">
+        <origin xyz="0 ${d435_cam_depth_to_color_offset} 0" rpy="${-M_PI/2} 0 ${M_PI/2}" />
+        <parent link="${name}_link" />
+        <child link="${name}_simulated_voxel_frame" />
+      </joint>
+      <link name="${name}_simulated_voxel_frame"/>
+
 
 
 

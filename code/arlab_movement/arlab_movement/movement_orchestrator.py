@@ -164,7 +164,6 @@ class NavigationOrchestrator(Node):
         self.tf_buffer = tf2_ros.Buffer()
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
         self.robot_base_frame = str(self.get_parameter("robot_base_frame").value)
-        self.approach_distance = float(self.get_parameter("approach_distance").value)
 
         # cache latest /map so map_save can send it to the knowledge base
         self.map_subscription = self.create_subscription(OccupancyGrid, self.map_topic, self.map_callback, 10)
@@ -865,8 +864,10 @@ class NavigationOrchestrator(Node):
 
         goal = NavigateToPose.Goal()
 
-        if self.approach_distance > 0.0:
-            goal.pose = self._approach_pose(entity_pose)
+        # read per goal, so a `ros2 param set` takes effect without restarting the node
+        approach_distance = float(self.get_parameter("approach_distance").value)
+        if approach_distance > 0.0:
+            goal.pose = self._approach_pose(entity_pose, approach_distance)
             if goal.pose is None:
                 return NavErr.NO_APPROACH_POSE, f"No approach pose for entity {entityid}"
         else:
@@ -935,7 +936,7 @@ class NavigationOrchestrator(Node):
             f"Nav2 goal failed with status {response.status} (error_code={response.result.error_code}): {response.result.error_msg}"
         )
 
-    def _approach_pose(self, entity_pose: PoseStamped) -> Optional[PoseStamped]:
+    def _approach_pose(self, entity_pose: PoseStamped, approach_distance: float) -> Optional[PoseStamped]:
         """
         Compute a pose `approach_distance` in front of the entity, facing it.
 
@@ -944,6 +945,7 @@ class NavigationOrchestrator(Node):
 
         Args:
             entity_pose (PoseStamped): The entity pose from the knowledge base.
+            approach_distance (float): Distance of the pose from the entity in m.
 
         Returns:
             PoseStamped or None: The approach pose in the entity frame, None if the
@@ -965,8 +967,8 @@ class NavigationOrchestrator(Node):
 
         approach = PoseStamped()
         approach.header.frame_id = entity_pose.header.frame_id
-        approach.pose.position.x = ex + dx / dist * self.approach_distance
-        approach.pose.position.y = ey + dy / dist * self.approach_distance
+        approach.pose.position.x = ex + dx / dist * approach_distance
+        approach.pose.position.y = ey + dy / dist * approach_distance
         yaw = math.atan2(-dy, -dx)  # face entity
         approach.pose.orientation.z = math.sin(yaw / 2.0)
         approach.pose.orientation.w = math.cos(yaw / 2.0)

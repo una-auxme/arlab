@@ -30,7 +30,9 @@
   <depend>std_msgs</depend>
   <depend>std_srvs</depend>
   <depend>lifecycle_msgs</depend>
+  <depend>action_msgs</depend>
   <depend>arlab_common_interfaces</depend>
+  <depend>arlab_knowledge_interfaces</depend>
 
 
   <depend>turtlebot3</depend>

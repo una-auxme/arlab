@@ -5,6 +5,8 @@ The cloud is read by MoveIt's PointCloudOctomapUpdater (see config/sensor3D.yaml
 and pulled in to max_range + far_margin, so MoveIt only uses them to clear the space in front of a far background.
 Optionally, the cloud is reduced to one point per octomap voxel. Optional filters (set to 0 or "" to turn them off)
 remove ghost voxels caused by the Mia hand in front of the camera; dropped pixels give neither a voxel nor a clearing ray.
+Points near or below the floor of the robot (z < min_z in floor_frame) are treated like far pixels: the floor clears
+the space in front of it but gives no voxels.
 
 Launch with:
     `ros2 launch manipulator_ur_moveit_config depth_clip_relay.launch.py`
@@ -39,8 +41,10 @@ class DepthClipRelay(Node):
         frame_skip (int): Process every frame_skip-th camera frame.
         dedup_resolution (float): Voxel size in m, must equal octomap_resolution; 0 = off.
         map_frame (str): Frame of the voxel grid, must equal octomap_frame.
-        frame_id (str): Frame written into the headers of all outputs (and used for the dedup TF);
+        frame_id (str): Frame written into the headers of all outputs (and used for the TF lookups);
             "" = keep the frame of the input image.
+        floor_frame (str): Robot frame whose z = 0 is the floor (ranger_base_link); "" = floor filter off.
+        min_z (float): Points with z < min_z in floor_frame in m are treated as far points (see far_mode).
         near_clip (float): Drop pixels closer than this in m; 0 = off.
         min_valid (str): "m/n": use a pixel only if valid in >= m of the last n frames; "" = off.
         box_size (float): Box edge length in m of the density filter on hit points; 0 = off.
@@ -53,6 +57,7 @@ class DepthClipRelay(Node):
         for name, default in (("max_range", 2.0), ("far_margin", 0.05), ("far_mode", "free"),
                               ("stride", 2), ("frame_skip", 1),
                               ("dedup_resolution", 0.0), ("map_frame", "world"), ("frame_id", ""),
+                              ("floor_frame", "ranger_base_link"), ("min_z", 0.03),
                               ("near_clip", 0.35), ("min_valid", "6/8"),
                               ("box_size", 0.06), ("box_min_points", 10.0), ("box_nb_factor", 6.0)):
             self.declare_parameter(name, default)
@@ -140,23 +145,24 @@ class DepthClipRelay(Node):
             drop[sparse] = nb < float(self.p("box_nb_factor")) * thr[sparse]
         return ~drop[inv]
 
-    def dedup(self, pts, far, res, header):
-        """Keep one point per octomap voxel in map_frame, hit and far points separately.
+    def lookup(self, target, header):
+        """Return the transform target <- header.frame_id as (rotation matrix, translation).
+
+        Uses the image time if available, otherwise the latest TF; never blocks. A slightly older TF is fine for the
+        uses here (voxel grouping, floor test).
 
         Returns:
-            tuple | None: (points, far flags), None if the TF is missing.
+            tuple | None: (rot (3, 3), t (3,)) as float32, None if the TF is missing.
         """
-        # The TF only groups points into voxels (the points themselves are not moved), so a slightly
-        # older TF is fine: use the image time if available, otherwise the latest TF. Never block.
         tf = None
         for stamp in (Time.from_msg(header.stamp), Time()):
             try:
-                tf = self.tf_buffer.lookup_transform(self.p("map_frame"), header.frame_id, stamp).transform
+                tf = self.tf_buffer.lookup_transform(target, header.frame_id, stamp).transform
                 break
             except Exception as ex:
                 err = ex
         if tf is None:
-            self.get_logger().warn(f"No TF {self.p('map_frame')} <- {header.frame_id}, skipping frame: {err}",
+            self.get_logger().warn(f"No TF {target} <- {header.frame_id}, skipping frame: {err}",
                                    throttle_duration_sec=5.0)
             return None
         x, y, z, w = tf.rotation.x, tf.rotation.y, tf.rotation.z, tf.rotation.w
@@ -164,6 +170,34 @@ class DepthClipRelay(Node):
                         [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
                         [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]], dtype=np.float32)
         t = np.array([tf.translation.x, tf.translation.y, tf.translation.z], dtype=np.float32)
+        return rot, t
+
+    def floor_mask(self, pts, header):
+        """Return the floor mask: True = point below min_z in floor_frame.
+
+        Args:
+            pts (np.ndarray): Points (..., 3) in the camera frame.
+
+        Returns:
+            np.ndarray | None: Mask of shape pts.shape[:-1], None if the TF is missing.
+        """
+        tf = self.lookup(str(self.p("floor_frame")).strip(), header)
+        if tf is None:
+            return None
+        rot, t = tf
+        return pts @ rot[2] + t[2] < float(self.p("min_z"))      # z in floor_frame only
+
+    def dedup(self, pts, far, res, header):
+        """Keep one point per octomap voxel in map_frame, hit and far points separately.
+
+        Returns:
+            tuple | None: (points, far flags), None if the TF is missing.
+        """
+        # The TF only groups points into voxels (the points themselves are not moved).
+        tf = self.lookup(self.p("map_frame"), header)
+        if tf is None:
+            return None
+        rot, t = tf
         key = np.floor((pts @ rot.T + t) / res).astype(np.int64) + (1 << 19)   # octomap grid cell (20 bit / axis)
         vox = ((key[:, 0] << 20) | key[:, 1]) << 20 | key[:, 2]               # voxel id in map_frame
         _, idx = np.unique(vox << 1 | far, return_index=True)                  # + hit/far flag
@@ -189,7 +223,12 @@ class DepthClipRelay(Node):
         pts = self.rays * z[..., None]                       # xyz in the optical frame
         rng = np.linalg.norm(pts, axis=2)
         far = rng > max_r
-        if self.p("far_mode") == "free":                     # keep far points (MoveIt: free-space ray only), pulled in for de-dup
+        if str(self.p("floor_frame")).strip():               # floor (and reflections below it) -> as far: clear only
+            floor = self.floor_mask(pts, msg.header)
+            if floor is None:
+                return
+            far |= floor & (z > 0)
+        if self.p("far_mode") == "free":                     # keep far points (MoveIt: free-space ray only), moved to max_r + margin
             pts[far] *= ((max_r + float(self.p("far_margin"))) / rng[far])[:, None]
             keep = z > 0
         else:

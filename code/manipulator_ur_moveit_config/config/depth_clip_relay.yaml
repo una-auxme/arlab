@@ -19,3 +19,7 @@ depth_clip_relay:
     box_size: 0.06
     box_min_points: 10.0
     box_nb_factor: 6.0
+
+    # Floor filter: points below min_z are treated as far points (clear only, no voxel)
+    floor_frame: "ranger_base_link"   # z = 0 is the floor; "" = off
+    min_z: 0.03                       # above floor noise; lower obstacles are not mapped

@@ -4,6 +4,8 @@ This is a non-driving prototype; every real ROS step must be implemented."""
 
 import py_trees
 from py_trees.common import Access, Status
+from ..prototype_actions import ask_for_help, navigate_to, localize_entity
+from arlab_knowledge_interfaces.msg import EntityType
 from ...resume_conditions import with_action_resume, with_process_resume
 
 PROCESS_ID = 'laundry.enter'
@@ -108,15 +110,22 @@ class LocalizeWashingMachine(py_trees.behaviour.Behaviour):
         pass
 
 
-def create_process():
+def create_process(node):
     """Build Entering And Localization as an ordered py_trees sequence."""
     sequence = py_trees.composites.Sequence(
         name='Entering And Localization',
         memory=True,
         children=[
-            with_action_resume(WaitingState()),
-            with_action_resume(NavigationToLaundryRoom()),
-            with_action_resume(LocalizeWashingMachine()),
+            # with_action_resume(ask_for_help()), # waiting for start of the task
+            with_action_resume(navigate_to(
+                name='NavigationToLaundryRoom',
+                process_id=PROCESS_ID,
+                action_id='navigation_to_laundry_room',
+                entity_type=EntityType.WASHER,
+                node=node,
+                )
+            ),
+            # with_action_resume(localize_entity()),
         ],
     )
     return with_process_resume(PROCESS_ID, sequence)

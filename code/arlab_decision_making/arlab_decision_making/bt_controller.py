@@ -14,10 +14,11 @@ class BehaviorTreeController:
         "pick_and_place": pick_and_place.create_tree,
     }
 
-    def __init__(self, task: str, blackboard: BTBlackboard, tts_publisher=None):
+    def __init__(self, task: str, blackboard: BTBlackboard, tts_publisher=None, node=None):
         if task not in self.BUILDERS:
             raise ValueError(f"Unknown task '{task}'; use laundry/pick_and_place")
         self.task = task
+        self.node = node
         self.blackboard = blackboard
         self.tts_publisher = tts_publisher
         self.tree = None
@@ -25,7 +26,7 @@ class BehaviorTreeController:
 
     def start(self):
         """Neuen BT aufbauen, ohne das vorhandene Blackboard zu löschen."""
-        root = self.BUILDERS[self.task]()
+        root = self.BUILDERS[self.task](node=self.node)
         if self.blackboard.retry_pending:
             target = (self.blackboard.process, self.blackboard.action)
             known_actions = {
@@ -67,7 +68,6 @@ class BehaviorTreeController:
 
     def resume(self) -> None:
         """Restart incomplete process; completed process checkpoints persist."""
-    def resume(self):
         self.start()
 
     def shutdown(self) -> None:

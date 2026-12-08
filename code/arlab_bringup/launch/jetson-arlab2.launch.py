@@ -33,4 +33,21 @@ def generate_launch_description():
         ],
     )
 
-    return LaunchDescription([voice_launch])
+    decision_maker = Node(
+        package="arlab_decision_making",
+        executable="decision_maker",
+        output="screen",
+        parameters=[{
+            "task": "laundry",
+            "start_paused": True,
+            "bt_tick_rate_hz": 0.5,
+        }],
+    )
+
+    central_safety = Node(
+        package="arlab_safety",
+        executable="central_safety_node",
+        output="screen",
+    )
+
+    return LaunchDescription([voice_launch, decision_maker, central_safety])

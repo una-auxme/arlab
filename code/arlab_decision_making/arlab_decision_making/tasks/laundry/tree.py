@@ -9,15 +9,15 @@ from . import taking_out_and_folding
 from . import completion
 
 
-def create_tree():
+def create_tree(node):
     return py_trees.composites.Sequence(
         name="Laundry",
         memory=True,
         children=[
-            entering_and_localization.create_process(),
-            unloading_washing_machine.create_process(),
-            transporting_laundry_bin.create_process(),
-            taking_out_and_folding.create_process(),
+            entering_and_localization.create_process(node),
+            #unloading_washing_machine.create_process(),
+            #transporting_laundry_bin.create_process(),
+            #taking_out_and_folding.create_process(),
             completion.create_process(),
         ],
     )

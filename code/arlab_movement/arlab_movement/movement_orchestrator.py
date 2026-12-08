@@ -37,6 +37,7 @@ from rclpy.action import ActionClient
 from rclpy.action.server import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.node import Node
+from slam_toolbox.srv import SerializePoseGraph
 from std_msgs.msg import Bool, Int32
 from std_srvs.srv import Trigger
 from arlab_knowledge_interfaces.msg import Result
@@ -59,6 +60,7 @@ class NavErr:
     MAP_SAVE_FAILED = -30
     DB_SERVICE_UNAVAILABLE = -31
     DB_SAVE_FAILED = -32
+    POSEGRAPH_SAVE_FAILED = -33
     ANNOTATE_SERVER_UNAVAILABLE = -40
 
 
@@ -81,6 +83,10 @@ class NavigationOrchestrator(Node):
         self.declare_parameter("map_topic", "/map")
         self.declare_parameter("database_service", "/arlab/knowledge/add_map")
         self.declare_parameter("database_timeout", 10.0)
+        # SLAM Toolbox posegraph (.posegraph + .data), needed to localize on the map later
+        self.declare_parameter("save_posegraph", True)
+        self.declare_parameter("serialize_service", "/slam_toolbox/serialize_map")
+        self.declare_parameter("serialize_timeout", 10.0)
         self.declare_parameter("slam_launch_file", "slam_async.launch.py")
         self.declare_parameter("slam_params_file", "slam_params.yaml")
         self.declare_parameter("nav_launch_file", "nav2.launch.py")
@@ -111,6 +117,9 @@ class NavigationOrchestrator(Node):
         self.map_topic = str(self.get_parameter("map_topic").value)
         self.database_service = str(self.get_parameter("database_service").value)
         self.database_timeout = float(self.get_parameter("database_timeout").value)
+        self.save_posegraph = bool(self.get_parameter("save_posegraph").value)
+        self.serialize_service = str(self.get_parameter("serialize_service").value)
+        self.serialize_timeout = float(self.get_parameter("serialize_timeout").value)
         self.slam_launch_file = str(self.get_parameter("slam_launch_file").value)
         self.slam_params_file = self._resolve_params_file(str(self.get_parameter("slam_params_file").value))
         self.nav_launch_file = str(self.get_parameter("nav_launch_file").value)
@@ -146,6 +155,11 @@ class NavigationOrchestrator(Node):
         if self.save_to_database:
             self.database_client = self.create_client(AddMap, self.database_service, callback_group=self.service_group)
             self.get_logger().info(f"Database client created: {self.database_service}")
+
+        # SLAM Toolbox serialize client, only created if the posegraph is saved with the map
+        self.serialize_client = None
+        if self.save_posegraph:
+            self.serialize_client = self.create_client(SerializePoseGraph, self.serialize_service, callback_group=self.service_group)
 
         # main interface, one goal per command, see execute_callback
         self._action_server = ActionServer(
@@ -243,7 +257,7 @@ class NavigationOrchestrator(Node):
           - mapping: start/stop SLAM Toolbox
           - nav: start/stop Nav2
           - auto_annotate: start/stop CV snapshot triggering
-          - map_save: save the map to file and optionally the knowledge base, enable is ignored
+          - map_save: save the map to file, optionally the SLAM Toolbox posegraph and the knowledge base, enable is ignored
           - stop_all: stop everything above, enable is ignored
 
         Publishes status feedback during execution. The goal always ends as
@@ -824,8 +838,9 @@ class NavigationOrchestrator(Node):
         Save the current map.
 
         Saves the map to a file using nav2_map_server's map_saver_cli.
-        Optionally saves the map to the knowledge base.
-        Needs SLAM or a map server publishing /map.
+        Optionally saves the SLAM Toolbox posegraph next to it (same path,
+        needed for localization on this map) and the map to the knowledge base.
+        Needs SLAM or a map server publishing /map, the posegraph needs SLAM Toolbox.
 
         Args:
             publish_status (Callable[[str], None]): Callback to publish feedback.
@@ -835,10 +850,23 @@ class NavigationOrchestrator(Node):
                 - int: Error code (NavErr.OK on success)
                 - str: Status or error message
         """
+        # one path for all files, so image and posegraph of the same map share a name
+        map_path = self.map_path
+        if self.use_timestamp:
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            map_path = f"{self.map_path}_{timestamp}"
+
         publish_status("Saving map to file")
-        err, msg = self._save_map_to_file()
+        err, msg = self._save_map_to_file(map_path)
         if err != NavErr.OK:
             return err, msg
+
+        if self.save_posegraph:
+            publish_status("Saving SLAM Toolbox posegraph")
+            err, posegraph_msg = self._save_posegraph(map_path)
+            if err != NavErr.OK:
+                return err, posegraph_msg
+            msg = f"{msg}; {posegraph_msg}"
 
         if self.save_to_database:
             publish_status("Saving map to database")
@@ -846,12 +874,14 @@ class NavigationOrchestrator(Node):
 
         return NavErr.OK, msg
 
-    def _save_map_to_file(self) -> Tuple[int, str]:
+    def _save_map_to_file(self, map_path: str) -> Tuple[int, str]:
         """
         Save the current map to a file.
 
         Uses nav2_map_server's map_saver_cli to write a YAML + image file.
-        Optionally appends a timestamp to the map name.
+
+        Args:
+            map_path (str): Path without extension.
 
         Returns:
             Tuple:
@@ -859,12 +889,7 @@ class NavigationOrchestrator(Node):
                 - str: Status or error message
         """
         try:
-            map_path = self.map_path
-            if self.use_timestamp:
-                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                map_path = f"{self.map_path}_{timestamp}"
-
-            cmd = ["ros2", "run", "nav2_map_server", "map_saver_cli", "-f", map_path]
+            cmd =["ros2", "run", "nav2_map_server", "map_saver_cli", "-f", map_path]
             env = os.environ.copy()
             workspace_setup = "/workspace/install/setup.bash"
             sourced_cmd = ["bash", "-c", f"source {workspace_setup} && {' '.join(cmd)}"]
@@ -877,6 +902,50 @@ class NavigationOrchestrator(Node):
 
         except Exception as e:
             return NavErr.MAP_SAVE_FAILED, f"Exception saving map: {e}"
+
+    def _save_posegraph(self, map_path: str) -> Tuple[int, str]:
+        """
+        Save the SLAM Toolbox posegraph to file.
+
+        Calls SLAM Toolbox's serialize_map service, which writes
+        `<map_path>.posegraph` and `<map_path>.data`. SLAM Toolbox loads these
+        in localization mode. Blocks up to serialize_timeout.
+
+        Args:
+            map_path (str): Absolute path without extension, SLAM Toolbox resolves relative paths from its own working directory.
+
+        Returns:
+            Tuple:
+                - int: Error code (NavErr.OK on success)
+                - str: Status or error message
+        """
+        if self.serialize_client is None:
+            return NavErr.POSEGRAPH_SAVE_FAILED, "Serialize client not initialized"
+
+        if self.slam_process is None or self.slam_process.poll() is not None:
+            return NavErr.POSEGRAPH_SAVE_FAILED, "SLAM Toolbox not running, start mapping before saving the posegraph"
+
+        if not self.serialize_client.wait_for_service(timeout_sec=self.serialize_timeout):
+            return NavErr.POSEGRAPH_SAVE_FAILED, f"Service {self.serialize_service} not available"
+
+        future = self.serialize_client.call_async(SerializePoseGraph.Request(filename=map_path))
+
+        # the executor already spins this node, so wait on an event instead of spin_until_future_complete
+        done = threading.Event()
+        future.add_done_callback(lambda _: done.set())
+
+        if not done.wait(timeout=self.serialize_timeout):
+            return NavErr.POSEGRAPH_SAVE_FAILED, "Timeout waiting for posegraph serialization"
+
+        try:
+            resp = future.result()
+        except Exception as e:
+            return NavErr.POSEGRAPH_SAVE_FAILED, f"Posegraph serialization failed: {e}"
+
+        if resp.result != SerializePoseGraph.Response.RESULT_SUCCESS:
+            return NavErr.POSEGRAPH_SAVE_FAILED, f"Posegraph serialization failed with result {resp.result}"
+
+        return NavErr.OK, f"Posegraph saved to file: {map_path}.posegraph"
 
     def _save_map_to_database(self) -> Tuple[int, str]:
         """

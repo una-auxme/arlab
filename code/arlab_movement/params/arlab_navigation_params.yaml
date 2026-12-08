@@ -15,6 +15,11 @@ navigation_orchestrator:
     database_service: "/arlab/knowledge/add_map"
     database_timeout: 10.0
 
+    # SLAM Toolbox posegraph, saved next to the map file for localization
+    save_posegraph: true
+    serialize_service: "/slam_toolbox/serialize_map"
+    serialize_timeout: 10.0
+
     # Auto-annotation (CV snapshot) parameters
     snapshot_action_name: "/vision/snapshot"
     odom_topic: "/odom"

@@ -11,6 +11,7 @@ depth_clip_relay:
     frame_skip: 1
     dedup_resolution: 0.0     # must equal octomap_resolution in sensor3D.yaml or be 0.0 (= off)
     map_frame: "world"        # must equal octomap_frame in sensor3D.yaml
+    frame_id: ""              # output frame; "" = frame of the input image
 
     # Ghost-voxel filters
     near_clip: 0.35

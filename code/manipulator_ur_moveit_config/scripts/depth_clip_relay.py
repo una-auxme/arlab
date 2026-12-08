@@ -28,7 +28,7 @@ class DepthClipRelay(Node):
 
     Topic interface:
         Input:  /camera_gripper/depth/image_rect_raw, /camera_gripper/depth/camera_info
-        Output: /camera_gripper/depth_clipped/points (PointCloud2, depth optical frame)
+        Output: /camera_gripper/depth_clipped/points (PointCloud2, depth optical frame or frame_id)
                 /camera_gripper/depth_clipped/image_rect_raw, camera_info (clipped image, debug only)
 
     Parameters (all changeable at runtime):
@@ -39,6 +39,8 @@ class DepthClipRelay(Node):
         frame_skip (int): Process every frame_skip-th camera frame.
         dedup_resolution (float): Voxel size in m, must equal octomap_resolution; 0 = off.
         map_frame (str): Frame of the voxel grid, must equal octomap_frame.
+        frame_id (str): Frame written into the headers of all outputs (and used for the dedup TF);
+            "" = keep the frame of the input image.
         near_clip (float): Drop pixels closer than this in m; 0 = off.
         min_valid (str): "m/n": use a pixel only if valid in >= m of the last n frames; "" = off.
         box_size (float): Box edge length in m of the density filter on hit points; 0 = off.
@@ -50,7 +52,7 @@ class DepthClipRelay(Node):
         super().__init__("depth_clip_relay")
         for name, default in (("max_range", 2.0), ("far_margin", 0.05), ("far_mode", "free"),
                               ("stride", 2), ("frame_skip", 1),
-                              ("dedup_resolution", 0.0), ("map_frame", "world"),
+                              ("dedup_resolution", 0.0), ("map_frame", "world"), ("frame_id", ""),
                               ("near_clip", 0.35), ("min_valid", "6/8"),
                               ("box_size", 0.06), ("box_min_points", 10.0), ("box_nb_factor", 6.0)):
             self.declare_parameter(name, default)
@@ -172,6 +174,9 @@ class DepthClipRelay(Node):
         self.n += 1
         if self.info is None or self.n % int(self.p("frame_skip")) or msg.encoding != "16UC1":
             return
+        frame_id = str(self.p("frame_id")).strip()
+        if frame_id:
+            msg.header.frame_id = frame_id                   # override the camera frame for all outputs
         s, max_r = int(self.p("stride")), float(self.p("max_range"))
         d = np.frombuffer(msg.data, dtype=np.uint16).reshape(msg.height, msg.step // 2)[:, : msg.width][::s, ::s]
         if d.shape != self.rays.shape[:2]:

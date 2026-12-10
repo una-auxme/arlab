@@ -205,3 +205,5 @@ cython_debug/
 my_map.yaml
 code/arlab_movement/map/my_map.pgm
 code/arlab_movement/map/my_map.yaml
+code/arlab_movement/map/my_map.posegraph
+code/arlab_movement/map/my_map.data

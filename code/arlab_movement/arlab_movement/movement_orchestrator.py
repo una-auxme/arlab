@@ -1145,7 +1145,7 @@ class NavigationOrchestrator(Node):
                 - str: Status or error message
         """
         try:
-            cmd =["ros2", "run", "nav2_map_server", "map_saver_cli", "-f", map_path]
+            cmd = ["ros2", "run", "nav2_map_server", "map_saver_cli", "-f", map_path]
             env = os.environ.copy()
             workspace_setup = "/workspace/install/setup.bash"
             sourced_cmd = ["bash", "-c", f"source {workspace_setup} && {' '.join(cmd)}"]

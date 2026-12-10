@@ -66,9 +66,7 @@ def launch_setup(context, *args, **kwargs):
     # sim overrides are loaded on top of params_file
     orchestrator_params = [params_file]
     if use_sim:
-        orchestrator_params.append(
-            os.path.join(get_package_share_directory("arlab_movement"), "params", "sim_navigation_params.yaml")
-        )
+        orchestrator_params.append(os.path.join(get_package_share_directory("arlab_movement"), "params", "sim_navigation_params.yaml"))
 
     orchestrator = Node(
         package="arlab_movement",

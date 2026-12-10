@@ -8,6 +8,9 @@ navigation_orchestrator:
     nav_launch_file: "ranger_nav2.launch.py"
     nav_params_file: "ranger_nav2_params.yaml"
 
+    # sim odom is relative to the Gazebo world, so the map frame is the world frame and the start pose is the spawn pose
+    localization_start_pose: [-4.0, 1.0, 0.0]
+
     robot_base_frame: "ranger_base_link"
     approach_distance: 1.0
 

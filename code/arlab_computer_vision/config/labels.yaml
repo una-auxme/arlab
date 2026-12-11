@@ -167,11 +167,8 @@ labels:
     type: pickable
     object_category: cylinder
 
-  # Person model
-  person:
-    type: human
 
-  # Dishwasher model
+  # Furniture model
   dishwasher-closed:
     type: dishwasher
     attributes:
@@ -182,3 +179,4 @@ labels:
       open: open
   dishwasher-rack:
     type: pickable
+

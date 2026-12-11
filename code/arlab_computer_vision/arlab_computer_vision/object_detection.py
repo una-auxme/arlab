@@ -725,7 +725,7 @@ class ObjectDetection(Node):
         delete_old_entities: bool = False,
         mask_hand: bool = False,
         extra_models: List[int] | None = None,
-    ) -> None:
+    ) -> True:
         """Fully synchronous frame processing - no async, no threads.
 
         Runs all pinned models plus any extra_models requested by the caller.
@@ -752,6 +752,8 @@ class ObjectDetection(Node):
         Raises:
             tf2_ros.TransformException: If the point cloud cannot be transformed
                 into `target_frame` or the color frame within the timeout.
+        Returns: 
+            Returns true if entities where found by one  of the models
         """
         t_start = time.perf_counter()
 
@@ -919,6 +921,10 @@ class ObjectDetection(Node):
             f"[Timing] Pre:{preprocess_ms:.1f}ms | YOLO:{t_yolo_total:.1f}ms | Total:{total_ms:.1f}ms | "
             f"Models:{len(model_ids)} | Entities:{len(all_entities)}"
         )
+
+        return len(all_entities) > 0
+            
+        
 
     def cluster_entity_points(self, entity_points):
         """Reduce a detection's points to its largest spatially connected cluster.
@@ -1189,7 +1195,7 @@ class ObjectDetection(Node):
                 return action_result
 
             try:
-                self._process_data(
+                found = self._process_data(
                     self.color_image,
                     self.pointcloud,
                     delete_old_entities=goal_command.clear_database,
@@ -1197,6 +1203,7 @@ class ObjectDetection(Node):
                     extra_models=list(goal_command.extra_models),
                 )
                 action_result.response.result = VisionSnapshotResponse.SUCCESS
+                action_result.response.found_entities = found
             except Exception as e:
                 action_result.response.result = VisionSnapshotResponse.ERROR_UNKNOWN
                 action_result.response.error_msg = f"Exception: {e}"

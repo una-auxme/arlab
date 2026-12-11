@@ -14,16 +14,12 @@
 #   pinned:  true  -> loaded at startup and run on every processed frame.
 #            false -> loaded on first request and released again after timeout
 models:
-  PEOPLE:
-    name: people
-    weights: person.pt
-    pinned: false
-  DISHWASHER:
-    name: dishwasher
-    weights: open_img.pt
-    pinned: false
-# NOTE: YCB is not added yet to the directory due to bad performance
   GENERAL_OBJECTS:
     name: general_objects
     weights: best.pt
+    pinned: false
+
+  FURNITURE:
+    name: furniture
+    weights: open_img.pt
     pinned: false

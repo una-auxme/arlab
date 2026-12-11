@@ -16,8 +16,10 @@ Maintainers:
     Julian Schropp <julian-schropp@web.de>
     Marc Stumpp <marc.stumpp@uni-a.de>
 """
+
 from collections import deque
-import numpy as np, rclpy
+import numpy as np
+import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
@@ -55,12 +57,23 @@ class DepthClipRelay(Node):
 
     def __init__(self):
         super().__init__("depth_clip_relay")
-        for name, default in (("max_range", 2.0), ("far_margin", 0.05), ("far_mode", "free"),
-                              ("stride", 2), ("frame_skip", 1),
-                              ("dedup_resolution", 0.0), ("map_frame", "world"), ("frame_id", ""),
-                              ("floor_frame", "ranger_base_link"), ("min_z", 0.03),
-                              ("near_clip", 0.35), ("min_valid", "6/8"),
-                              ("box_size", 0.06), ("box_min_points", 10.0), ("box_nb_factor", 6.0)):
+        for name, default in (
+            ("max_range", 2.0),
+            ("far_margin", 0.05),
+            ("far_mode", "free"),
+            ("stride", 2),
+            ("frame_skip", 1),
+            ("dedup_resolution", 0.0),
+            ("map_frame", "world"),
+            ("frame_id", ""),
+            ("floor_frame", "ranger_base_link"),
+            ("min_z", 0.03),
+            ("near_clip", 0.35),
+            ("min_valid", "6/8"),
+            ("box_size", 0.06),
+            ("box_min_points", 10.0),
+            ("box_nb_factor", 6.0),
+        ):
             self.declare_parameter(name, default)
         self.info, self.rays, self.ray_key, self.n = None, None, None, 0
         self.valid_hist, self.valid_key, self.valid_mn = None, None, None
@@ -84,13 +97,15 @@ class DepthClipRelay(Node):
             msg (CameraInfo): Camera info of the input depth image; modified in place and cached as self.info.
         """
         s = int(self.p("stride"))
-        msg.width, msg.height = -(-msg.width // s), -(-msg.height // s)   # = size of d[::s, ::s]
+        msg.width, msg.height = -(-msg.width // s), -(-msg.height // s)  # = size of d[::s, ::s]
         k, p = list(msg.k), list(msg.p)
-        for i in (0, 2, 4, 5): k[i] /= s       # fx, cx, fy, cy
-        for i in (0, 2, 5, 6): p[i] /= s
+        for i in (0, 2, 4, 5):
+            k[i] /= s  # fx, cx, fy, cy
+        for i in (0, 2, 5, 6):
+            p[i] /= s
         msg.k, msg.p = k, p
         key = (msg.width, msg.height, *map(float, k))
-        if key != self.ray_key:                              # (re)compute pixel rays when intrinsics change
+        if key != self.ray_key:  # (re)compute pixel rays when intrinsics change
             self.ray_key = key
             u, v = np.meshgrid(np.arange(msg.width), np.arange(msg.height))
             self.rays = np.dstack(((u - k[2]) / k[0], (v - k[5]) / k[4], np.ones(u.shape))).astype(np.float32)  # z = 1
@@ -103,7 +118,7 @@ class DepthClipRelay(Node):
             z (np.ndarray): Strided depth image (H, W) in m, 0 = invalid; modified in place.
         """
         txt = str(self.p("min_valid")).strip()
-        if txt != self.valid_key:                                   # parameter changed: parse, restart history
+        if txt != self.valid_key:  # parameter changed: parse, restart history
             self.valid_key, self.valid_mn, self.valid_hist = txt, None, None
             if txt:
                 try:
@@ -120,7 +135,7 @@ class DepthClipRelay(Node):
         if self.valid_hist is None or self.valid_hist[0].shape != z.shape:
             self.valid_hist = deque(maxlen=n)
         self.valid_hist.append(z > 0)
-        z[np.count_nonzero(np.stack(self.valid_hist), axis=0) < m] = 0    # during the first m-1 frames: all dropped
+        z[np.count_nonzero(np.stack(self.valid_hist), axis=0) < m] = 0  # during the first m-1 frames: all dropped
 
     def box_filter(self, P):
         """Return the keep mask of the box density filter.
@@ -139,7 +154,7 @@ class DepthClipRelay(Node):
         u, inv, cnt = np.unique(hsh, return_inverse=True, return_counts=True)
         ck = np.stack([(u >> 42) & 0x1FFFFF, (u >> 21) & 0x1FFFFF, u & 0x1FFFFF], 1)
         r = np.linalg.norm((ck - (1 << 20) + 0.5) * box, axis=1)
-        thr = np.maximum(float(self.p("box_min_points")) / np.maximum(r, 0.3) ** 2, 1.0)   # expected density ~ 1/r^2
+        thr = np.maximum(float(self.p("box_min_points")) / np.maximum(r, 0.3) ** 2, 1.0)  # expected density ~ 1/r^2
         sparse = cnt < thr
         drop = np.zeros(len(u), bool)
         if sparse.any():
@@ -175,13 +190,17 @@ class DepthClipRelay(Node):
             except Exception as ex:
                 err = ex
         if tf is None:
-            self.get_logger().warn(f"No TF {target} <- {header.frame_id}, skipping frame: {err}",
-                                   throttle_duration_sec=5.0)
+            self.get_logger().warn(f"No TF {target} <- {header.frame_id}, skipping frame: {err}", throttle_duration_sec=5.0)
             return None
         x, y, z, w = tf.rotation.x, tf.rotation.y, tf.rotation.z, tf.rotation.w
-        rot = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-                        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-                        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]], dtype=np.float32)
+        rot = np.array(
+            [
+                [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+            ],
+            dtype=np.float32,
+        )
         t = np.array([tf.translation.x, tf.translation.y, tf.translation.z], dtype=np.float32)
         return rot, t
 
@@ -199,7 +218,7 @@ class DepthClipRelay(Node):
         if tf is None:
             return None
         rot, t = tf
-        return pts @ rot[2] + t[2] < float(self.p("min_z"))      # z in floor_frame only
+        return pts @ rot[2] + t[2] < float(self.p("min_z"))  # z in floor_frame only
 
     def dedup(self, pts, far, res, header):
         """Keep one point per octomap voxel in map_frame, hit and far points separately.
@@ -218,9 +237,9 @@ class DepthClipRelay(Node):
         if tf is None:
             return None
         rot, t = tf
-        key = np.floor((pts @ rot.T + t) / res).astype(np.int64) + (1 << 19)   # octomap grid cell (20 bit / axis)
-        vox = ((key[:, 0] << 20) | key[:, 1]) << 20 | key[:, 2]               # voxel id in map_frame
-        _, idx = np.unique(vox << 1 | far, return_index=True)                  # + hit/far flag
+        key = np.floor((pts @ rot.T + t) / res).astype(np.int64) + (1 << 19)  # octomap grid cell (20 bit / axis)
+        vox = ((key[:, 0] << 20) | key[:, 1]) << 20 | key[:, 2]  # voxel id in map_frame
+        _, idx = np.unique(vox << 1 | far, return_index=True)  # + hit/far flag
         return pts[idx], far[idx]
 
     def on_image(self, msg):
@@ -234,32 +253,33 @@ class DepthClipRelay(Node):
             return
         frame_id = str(self.p("frame_id")).strip()
         if frame_id:
-            msg.header.frame_id = frame_id                   # override the camera frame for all outputs
+            msg.header.frame_id = frame_id  # override the camera frame for all outputs
         s, max_r = int(self.p("stride")), float(self.p("max_range"))
         d = np.frombuffer(msg.data, dtype=np.uint16).reshape(msg.height, msg.step // 2)[:, : msg.width][::s, ::s]
         if d.shape != self.rays.shape[:2]:
             return
         z = d.astype(np.float32) * 0.001
-        self.valid_filter(z)                                 # sporadic readings (mostly-invalid pixels) -> as invalid
+        self.valid_filter(z)  # sporadic readings (mostly-invalid pixels) -> as invalid
         near = float(self.p("near_clip"))
         if near > 0:
-            z[z < near] = 0                                  # hand / held object in front of the camera -> as invalid
-        pts = self.rays * z[..., None]                       # xyz in the optical frame
+            z[z < near] = 0  # hand / held object in front of the camera -> as invalid
+        pts = self.rays * z[..., None]  # xyz in the optical frame
         rng = np.linalg.norm(pts, axis=2)
         far = rng > max_r
-        if str(self.p("floor_frame")).strip():               # floor (and reflections below it) -> as far: clear only
+        if str(self.p("floor_frame")).strip():  # floor (and reflections below it) -> as far: clear only
             floor = self.floor_mask(pts, msg.header)
             if floor is None:
                 return
             far |= floor & (z > 0)
-        if self.p("far_mode") == "free":                     # keep far points (MoveIt: free-space ray only), moved to max_r + margin
+        if self.p("far_mode") == "free":  # keep far points (MoveIt: free-space ray only), moved to max_r + margin
             pts[far] *= ((max_r + float(self.p("far_margin"))) / rng[far])[:, None]
             keep = z > 0
         else:
             keep = (z > 0) & ~far
         pts, far_pts = pts[keep], far[keep]
-        if float(self.p("box_size")) > 0:                    # box density filter, hit points only
-            ok = np.ones(len(pts), bool); ok[~far_pts] = self.box_filter(pts[~far_pts])
+        if float(self.p("box_size")) > 0:  # box density filter, hit points only
+            ok = np.ones(len(pts), bool)
+            ok[~far_pts] = self.box_filter(pts[~far_pts])
             pts, far_pts = pts[ok], far_pts[ok]
         res = float(self.p("dedup_resolution"))
         if res > 0:
@@ -268,18 +288,34 @@ class DepthClipRelay(Node):
                 return
             pts, far_pts = out
 
-        cloud = PointCloud2(header=msg.header, height=1, width=len(pts), is_bigendian=False,
-                            point_step=12, row_step=12 * len(pts), is_dense=True,
-                            fields=[PointField(name=a, offset=4 * i, datatype=PointField.FLOAT32, count=1)
-                                    for i, a in enumerate("xyz")])
+        cloud = PointCloud2(
+            header=msg.header,
+            height=1,
+            width=len(pts),
+            is_bigendian=False,
+            point_step=12,
+            row_step=12 * len(pts),
+            is_dense=True,
+            fields=[PointField(name=a, offset=4 * i, datatype=PointField.FLOAT32, count=1) for i, a in enumerate("xyz")],
+        )
         cloud.data = pts.astype(np.float32).tobytes()
         self.pub_pts.publish(cloud)
 
-        img = d.copy(); img[(z == 0) | far] = 0               # clipped depth image, for viewing (dropped pixels -> 0)
+        img = d.copy()
+        img[(z == 0) | far] = 0  # clipped depth image, for viewing (dropped pixels -> 0)
         self.info.header = msg.header
         self.pub_info.publish(self.info)
-        self.pub_img.publish(Image(header=msg.header, height=img.shape[0], width=img.shape[1], encoding="16UC1",
-                                   is_bigendian=msg.is_bigendian, step=img.shape[1] * 2, data=img.tobytes()))
+        self.pub_img.publish(
+            Image(
+                header=msg.header,
+                height=img.shape[0],
+                width=img.shape[1],
+                encoding="16UC1",
+                is_bigendian=msg.is_bigendian,
+                step=img.shape[1] * 2,
+                data=img.tobytes(),
+            )
+        )
 
 
 def main():

@@ -44,9 +44,7 @@ def generate_launch_description():
             ),
             DeclareLaunchArgument(
                 "depth_relay_params_file",
-                default_value=PathJoinSubstitution(
-                    [FindPackageShare("manipulator_ur_moveit_config"), "config", "depth_clip_relay.yaml"]
-                ),
+                default_value=PathJoinSubstitution([FindPackageShare("manipulator_ur_moveit_config"), "config", "depth_clip_relay.yaml"]),
                 description="Parameter file for depth_clip_relay",
             ),
             Node(

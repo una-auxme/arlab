@@ -1,7 +1,7 @@
 """
 Launch file: depth_clip_relay.launch.py
 Package: manipulator_ur_moveit_config
-Maintainer:
+Maintainers:
     Christopher Müller <christopher.mueller@uni-a.de>
     Julian Schropp <julian-schropp@web.de>
     Marc Stumpp <marc.stumpp@uni-a.de>
@@ -11,7 +11,12 @@ gripper camera depth image into the point cloud that MoveIt's octomap reads (con
 
 This file is typically not called directly, it is included by ur_moveit.launch.py (argument
 launch_depth_relay). Call it standalone to restart only the relay, e.g. while tuning its filters.
-Needs the gripper camera depth topics and the TF world -> camera_gripper_depth_optical_frame.
+Needs the gripper camera depth topics and the TF floor_frame (ranger_base_link) -> camera_gripper_depth_optical_frame
+for the floor filter, plus map_frame (world) -> camera when dedup_resolution > 0. MoveIt's octomap additionally needs
+world -> camera.
+
+use_sim_time defaults to false here, but ur_moveit.launch.py passes its own use_sim_time (default true):
+on the real robot start ur_moveit.launch.py with use_sim_time:=false.
 """
 
 from launch import LaunchDescription
@@ -35,7 +40,7 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "use_sim_time",
                 default_value="false",
-                description="Using or not time from simulation",
+                description="Use the simulation clock (/clock) if true",
             ),
             DeclareLaunchArgument(
                 "depth_relay_params_file",

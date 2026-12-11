@@ -304,6 +304,29 @@ class ModelRegistry:
         self._logger.info(f"Model '{defn['name']}' ready")
 
 
+
+@dataclass
+class Intrinsics:
+    fx: float
+    fy: float
+    cx: float
+    cy: float
+    width: int
+    height: int
+
+    @classmethod
+    def from_msg(cls, msg) -> "Intrinsics":
+        k = msg.k
+        return cls(fx=k[0], fy=k[4], cx=k[2], cy=k[5], width=msg.width, height=msg.height)
+
+@dataclass(frozen=True)
+class CameraModel:
+    depth: Intrinsics
+    color: Intrinsics
+    R: NDArray        # depth -> color rotation
+    t: NDArray        # depth -> color translation (m)
+
+
 class ObjectDetection(Node):
     """ROS2 node for real-time object detection and KB synchronization.
 
@@ -497,19 +520,12 @@ class ObjectDetection(Node):
         self._frames_processed = 0
         self._frames_skipped = 0
 
-        # Camera intrinsics; populated asynchronously by camera_info_callback.
+        # Camera intrinsics; populated asynchronously by rgb_info_callback.
         # Until they arrive, _process_data cannot build 3D geometry.
-        self.camera_intrinsics_matrix: Optional[NDArray] = None
-        self.camera_intrinsics: dict[str, float] | None = None
-        self._camera_intrinsics_set = False
-        self._fx: float | None = None
-        self._fy: float | None = None
-        self._cx: float | None = None
-        self._cy: float | None = None
-        self._rgb_width: int | None = None
-        self._rgb_height: int | None = None
-        self._depth_width: int | None = None
-        self._depth_height: int | None = None
+        self.camera_model: CameraModel = None
+        self._rgb_camera_intrinsics_set = False
+        self._depth_camera_intrinsics_set = False
+        
 
         # Service clients.
         self.service_client_group = MutuallyExclusiveCallbackGroup()
@@ -546,13 +562,23 @@ class ObjectDetection(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
 
-        # Subscribe to camera info (async; sets intrinsics once available).
+        # Subscribe to camera rgb info (async; sets intrinsics once available).
         self.create_subscription(
             CameraInfo,
-            "camera_info",
-            self.camera_info_callback,
+            "camera_rgb_info",
+            self.rgb_info_callback,
             qos_profile=1,
         )
+
+        # Subscribe to camera rgb info (async; sets intrinsics once available).
+        self.create_subscription(
+            CameraInfo,
+            "camera_depth_info",
+            self.depth_info_callback,
+            qos_profile=1,
+        )
+
+       
         self.get_logger().info("Subscribed to camera_info topic")
 
         # Subscribe to RGB and depth image streams with synchronization.
@@ -985,7 +1011,7 @@ class ObjectDetection(Node):
                 self.get_logger().error(f"Failed to update shape in database: {shape_response.result.error}")
                 continue
 
-    def camera_info_callback(self, msg: CameraInfo) -> None:
+    def rgb_info_callback(self, msg: CameraInfo) -> None:
         """Extract camera intrinsics from CameraInfo message.
 
         The intrinsics are required to project the point cloud into the color
@@ -995,35 +1021,39 @@ class ObjectDetection(Node):
         Args:
             msg: `sensor_msgs/CameraInfo` message with intrinsic matrix K.
         """
+
         K = np.array(msg.k, dtype=float).reshape(3, 3)
-        new_intrinsics = {
-            "fx": K[0, 0],
-            "fy": K[1, 1],
-            "cx": K[0, 2],
-            "cy": K[1, 2],
-        }
-
-        self._rgb_width = msg.width
-        self._rgb_height = msg.height
-
-        # This topic publishes continuously, so only the first message is
-        # logged; later ones update the values silently.
-        if not self._camera_intrinsics_set:
-            self.camera_intrinsics = new_intrinsics
-            self._camera_intrinsics_set = True
-            self._fx = new_intrinsics["fx"]
-            self._fy = new_intrinsics["fy"]
-            self._cx = new_intrinsics["cx"]
-            self._cy = new_intrinsics["cy"]
-            self.get_logger().info(f"Camera intrinsics set: {msg.width}x{msg.height}, fx={K[0, 0]:.1f}, fy={K[1, 1]:.1f}")
-        else:
-            self.camera_intrinsics = new_intrinsics
-            self._fx = new_intrinsics["fx"]
-            self._fy = new_intrinsics["fy"]
-            self._cx = new_intrinsics["cx"]
-            self._cy = new_intrinsics["cy"]
-
+        self.camera_model.color.from_msg(msg=msg)
         self.camera_intrinsics_matrix = K
+
+        if not self._rgb_camera_intrinsics_set:
+            self._rgb_camera_intrinsics_set = True
+            self.get_logger().info(
+                f"Camera intrinsics set: {msg.width}x{msg.height}, "
+                f"fx={K[0, 0]:.1f}, fy={K[1, 1]:.1f}")
+
+    def depth_info_callback(self, msg: CameraInfo) -> None:
+            """Extract camera intrinsics from CameraInfo message.
+    
+            The intrinsics are required to project the point cloud into the color
+            image; until the first message arrives `_process_data` cannot produce
+            entities.
+    
+            Args:
+                msg: `sensor_msgs/CameraInfo` message with intrinsic matrix K.
+            """
+    
+            K = np.array(msg.k, dtype=float).reshape(3, 3)
+            self.camera_model.depth.from_msg(msg=msg)
+            self.depth_camera_intrinsics_matrix = K
+    
+            if not self._depth_camera_intrinsics_set:
+                self._depth_camera_intrinsics_set = True
+                self.get_logger().info(
+                    f"Camera intrinsics set: {msg.width}x{msg.height}, "
+                    f"fx={K[0, 0]:.1f}, fy={K[1, 1]:.1f}")
+
+        
 
     def _run_yolo_inference(self, rgb_image: np.ndarray, model: Any) -> tuple[Any, int]:
         """Run YOLO inference on RGB image (synchronous).

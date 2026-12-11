@@ -37,8 +37,9 @@ def generate_launch_description():
         executable="object_detection",
         remappings=[
             ("camera_color_image", "/camera_gripper/color/image_raw"),
-            ("camera_info", "/camera_gripper/color/camera_info"),
-            ("camera_point_cloud", "/camera_gripper/depth/image_rect_raw"),
+            ("camera_rgb_info", "/camera_gripper/color/camera_info"),
+            ("camera_depth", "/camera_gripper/depth/image_rect_raw"),
+            ("camera_depth_info", "/camera_gripper/depth/camera_info"),
         ],
         parameters=[
             {"log_level": "INFO"},  # Node parameter for logging verbosity

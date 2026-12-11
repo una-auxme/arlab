@@ -18,6 +18,7 @@ Maintainers:
 """
 from collections import deque
 import numpy as np, rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
@@ -37,8 +38,8 @@ class DepthClipRelay(Node):
         max_range (float): Range limit in m, must equal max_range in sensor3D.yaml.
         far_margin (float): Far pixels are pulled in to max_range + far_margin in m.
         far_mode (str): "free" keeps far pixels for clearing, "zero" drops them.
-        stride (int): Use every stride-th pixel in u and v.
-        frame_skip (int): Process every frame_skip-th camera frame.
+        stride (int): Use every stride-th pixel in u and v; must be >= 1.
+        frame_skip (int): Process every frame_skip-th camera frame; must be >= 1.
         dedup_resolution (float): Voxel size in m, must equal octomap_resolution; 0 = off.
         map_frame (str): Frame of the voxel grid, must equal octomap_frame.
         frame_id (str): Frame written into the headers of all outputs (and used for the TF lookups);
@@ -77,7 +78,11 @@ class DepthClipRelay(Node):
         return self.get_parameter(name).value
 
     def on_info(self, msg):
-        """Scale the camera info to the strided image and cache the pixel rays."""
+        """Scale the camera info to the strided image and cache the pixel rays.
+
+        Args:
+            msg (CameraInfo): Camera info of the input depth image; modified in place and cached as self.info.
+        """
         s = int(self.p("stride"))
         msg.width, msg.height = -(-msg.width // s), -(-msg.height // s)   # = size of d[::s, ::s]
         k, p = list(msg.k), list(msg.p)
@@ -92,7 +97,11 @@ class DepthClipRelay(Node):
         self.info = msg
 
     def valid_filter(self, z):
-        """Set pixels to 0 that were valid in fewer than m of the last n frames (min_valid, in place)."""
+        """Set pixels to 0 that were valid in fewer than m of the last n frames (min_valid, in place).
+
+        Args:
+            z (np.ndarray): Strided depth image (H, W) in m, 0 = invalid; modified in place.
+        """
         txt = str(self.p("min_valid")).strip()
         if txt != self.valid_key:                                   # parameter changed: parse, restart history
             self.valid_key, self.valid_mn, self.valid_hist = txt, None, None
@@ -151,10 +160,14 @@ class DepthClipRelay(Node):
         Uses the image time if available, otherwise the latest TF; never blocks. A slightly older TF is fine for the
         uses here (voxel grouping, floor test).
 
+        Args:
+            target (str): Target frame of the transform.
+            header (std_msgs.msg.Header): Header of the depth image; source frame and stamp.
+
         Returns:
             tuple | None: (rot (3, 3), t (3,)) as float32, None if the TF is missing.
         """
-        tf = None
+        tf, err = None, None
         for stamp in (Time.from_msg(header.stamp), Time()):
             try:
                 tf = self.tf_buffer.lookup_transform(target, header.frame_id, stamp).transform
@@ -177,6 +190,7 @@ class DepthClipRelay(Node):
 
         Args:
             pts (np.ndarray): Points (..., 3) in the camera frame.
+            header (std_msgs.msg.Header): Header of the depth image, used for the TF lookup.
 
         Returns:
             np.ndarray | None: Mask of shape pts.shape[:-1], None if the TF is missing.
@@ -189,6 +203,12 @@ class DepthClipRelay(Node):
 
     def dedup(self, pts, far, res, header):
         """Keep one point per octomap voxel in map_frame, hit and far points separately.
+
+        Args:
+            pts (np.ndarray): Points (N, 3) in the camera frame.
+            far (np.ndarray): Far flags (N,), True = clear-only point.
+            res (float): Voxel size in m (dedup_resolution).
+            header (std_msgs.msg.Header): Header of the depth image, used for the TF lookup.
 
         Returns:
             tuple | None: (points, far flags), None if the TF is missing.
@@ -204,7 +224,11 @@ class DepthClipRelay(Node):
         return pts[idx], far[idx]
 
     def on_image(self, msg):
-        """Filter one depth frame and publish the point cloud and the clipped image."""
+        """Filter one depth frame and publish the point cloud and the clipped image.
+
+        Args:
+            msg (Image): Depth image (16UC1, mm); other encodings are ignored.
+        """
         self.n += 1
         if self.info is None or self.n % int(self.p("frame_skip")) or msg.encoding != "16UC1":
             return
@@ -261,7 +285,14 @@ class DepthClipRelay(Node):
 def main():
     """Initialize ROS and spin the depth clip relay node."""
     rclpy.init()
-    rclpy.spin(DepthClipRelay())
+    node = DepthClipRelay()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
 
 
 if __name__ == "__main__":

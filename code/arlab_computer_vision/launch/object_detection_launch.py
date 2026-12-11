@@ -38,7 +38,7 @@ def generate_launch_description():
         remappings=[
             ("camera_color_image", "/camera_gripper/color/image_raw"),
             ("camera_info", "/camera_gripper/color/camera_info"),
-            ("camera_point_cloud", "/camera_gripper/depth/color/points"),
+            ("camera_point_cloud", "/camera_gripper/depth/image_rect_raw"),
         ],
         parameters=[
             {"log_level": "INFO"},  # Node parameter for logging verbosity

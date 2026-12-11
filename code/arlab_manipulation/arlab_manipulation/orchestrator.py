@@ -383,14 +383,36 @@ class orchestrator(Node):
         if self.command_type == "pick":
             if self.pose is not None:
                 self.gripping_point_pos = self.pose.position
+                self.gripping_point_orient = self.pose.orientation
                 # Static offsets to align the gripper with the object centre.
-                # TODO: Replace with a proper grasp planner. Every grasp type will need their own offset.
-                self.gripping_point_pos.x += -0.085
-                self.gripping_point_pos.y += 0.01
-                self.gripping_point_pos.z = 0.19
 
-                # Fixed grasp orientation (pre-calibrated for the Zirbi gripper)
-                self.gripping_point_orient = Quaternion(x=0.243005, y=0.808244, z=-0.0517573, w=0.533864)
+                match self.grip_type:
+                    case "cylincrical":
+                        self.gripping_point_pos.x += 0.00
+                        self.gripping_point_pos.y += 0.00
+                        self.gripping_point_pos.z += 0.00
+                    case "pinch":
+                        self.gripping_point_pos.x += 0.00
+                        self.gripping_point_pos.y += 0.00
+                        self.gripping_point_pos.z += 0.00
+                    case "lateral":
+                        self.gripping_point_pos.x += 0.00
+                        self.gripping_point_pos.y += 0.00
+                        self.gripping_point_pos.z += 0.00
+                    case "spherical":
+                        self.gripping_point_pos.x += 0.00
+                        self.gripping_point_pos.y += 0.00
+                        self.gripping_point_pos.z += 0.00
+                    case "tridigital":
+                        self.gripping_point_pos.x += 0.00
+                        self.gripping_point_pos.y += 0.00
+                        self.gripping_point_pos.z += 0.00
+                                        
+                            
+                self.get_logger().info(f"Gripping point: x={self.gripping_point_pos.x:.3f}, y={self.gripping_point_pos.y:.3f}, z={self.gripping_point_pos.z:.3f}")
+
+
+
                 self.send_goal()
             else:
                 self.err = ManipulationResponse.NO_POSE_CALCULATED

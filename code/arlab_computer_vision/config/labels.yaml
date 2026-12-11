@@ -22,97 +22,150 @@
 # The section comments below group the labels by the model they belong to; see
 # models.yaml.
 labels:
-  # YCB model
-  001_chips_can:
-    type: pickable
-    object_category: cylinder
-  002_master_chef_can:
-    type: pickable
-    object_category: cylinder
-  003_cracker_box:
+  cheez_it_cracker_box:
     type: pickable
     object_category: cube
-  004_sugar_box:
+  domino_sugar_box:
     type: pickable
     object_category: cube
-  005_tomato_soup_can:
-    type: pickable
-    object_category: cylinder
-  006_mustard_bottle:
-    type: pickable
-    object_category: cylinder
-  007_tuna_fish_can:
-    type: pickable
-    object_category: cylinder
-  008_pudding_box:
+  jello_pudding_box:
     type: pickable
     object_category: cube
-  009_gelatin_box:
-    type: pickable
-    object_category: cube
-  010_potted_meat_can:
+  spam_can:
     type: pickable
     object_category: cylinder
-  011_banana:
+  coffee_can:
+    type: pickable
+    object_category: cylinder
+  tuna_fish_can:
+    type: pickable
+    object_category: cylinder
+  pringles_chips_can:
+    type: pickable
+    object_category: cylinder
+  mustard_bottle:
+    type: pickable
+    object_category: cylinder
+  tomato_soup_can:
+    type: pickable
+    object_category: cylinder
+  banana:
     type: pickable
     object_category: capsule
-  012_strawberry:
+  strawberry:
     type: pickable
     object_category: sphere
-  013_apple:
+  apple:
     type: pickable
     object_category: sphere
-  014_lemon:
+  lemon:
     type: pickable
     object_category: sphere
-  015_peach:
+  peach:
     type: pickable
     object_category: sphere
-  016_pear:
+  pear:
     type: pickable
     object_category: sphere
-  017_orange:
+  orange:
     type: pickable
     object_category: sphere
-  018_plum:
+  plum:
     type: pickable
     object_category: sphere
-  019_pitcher_base:
+  windex_spray_bottle:
     type: pickable
     object_category: cylinder
-  023_wine_glass:
+  scrub_cleanser_bottle:
+    type: pickable
+    object_category: cylinder
+  sponge:
+    type: pickable
+    object_category: cube
+  pitcher_base:
+    type: pickable
+    object_category: cylinder
+  pitcher_lid:
+    type: pickable
+    object_category: ring
+  plate:
+    type: pickable
+    object_category: ring
+  bowl:
+    type: pickable
+    object_category: ring
+  fork:
+    type: pickable
+    object_category: capsule
+  spoon:
+    type: pickable
+    object_category: capsule
+  knife:
+    type: pickable
+    object_category: capsule
+  spatula:
+    type: pickable
+    object_category: capsule
+  wine_glass:
     type: pickable
     object_category: cone
-  024_bowl:
-    type: pickable
-    object_category: ring
-  025_mug:
+  mug:
     type: pickable
     object_category: cylinder
-  026_sponge:
+  skillet:
+    type: pickable
+    object_category: cylinder
+  skillet_lid:
+    type: pickable
+    object_category: ring
+  scissors:
+    type: pickable
+    object_category: capsule
+  marker:
+    type: pickable
+    object_category: capsule
+  cereals:
     type: pickable
     object_category: cube
-  027-skillet:
+  screwdriver:
+    type: pickable
+    object_category: capsule
+  ball:
+    type: pickable
+    object_category: sphere
+  milk:
+    type: pickable
+    object_category: cube
+  dice:
+    type: pickable
+    object_category: cube
+  rope:
+    type: pickable
+    object_category: capsule
+  rubiks_cube:
+    type: pickable
+    object_category: cube
+  clear_box:
+    type: pickable
+    object_category: cube
+  box_lid:
+    type: pickable
+    object_category: cube
+  magazine:
+    type: pickable
+    object_category: cube
+  colgate_toothpaste:
+    type: pickable
+    object_category: cube
+  red_bull_can:
     type: pickable
     object_category: cylinder
-  028_skillet_lid:
+  dishwasher_tab:
     type: pickable
-    object_category: ring
-  029_plate:
+    object_category: cube
+  glass:
     type: pickable
-    object_category: ring
-  030_fork:
-    type: pickable
-    object_category: capsule
-  031_spoon:
-    type: pickable
-    object_category: capsule
-  032_knife:
-    type: pickable
-    object_category: capsule
-  033_spatula:
-    type: pickable
-    object_category: capsule
+    object_category: cylinder
 
   # Person model
   person:

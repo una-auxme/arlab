@@ -17,7 +17,7 @@ models:
   PEOPLE:
     name: people
     weights: person.pt
-    pinned: true
+    pinned: false
   DISHWASHER:
     name: dishwasher
     weights: open_img.pt
@@ -25,5 +25,5 @@ models:
 # NOTE: YCB is not added yet to the directory due to bad performance
   GENERAL_OBJECTS:
     name: general_objects
-    weights: ycb.pt
+    weights: best.pt
     pinned: false

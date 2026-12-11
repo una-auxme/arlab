@@ -305,7 +305,7 @@ class ModelRegistry:
 
 
 
-@dataclass
+@dataclass(frozen=True)
 class Intrinsics:
     fx: float
     fy: float
@@ -315,16 +315,15 @@ class Intrinsics:
     height: int
 
     @classmethod
-    def from_msg(cls, msg) -> "Intrinsics":
+    def from_msg(cls, msg: CameraInfo) -> "Intrinsics":
         k = msg.k
         return cls(fx=k[0], fy=k[4], cx=k[2], cy=k[5], width=msg.width, height=msg.height)
 
-@dataclass(frozen=True)
-class CameraModel:
-    depth: Intrinsics
-    color: Intrinsics
-    R: NDArray        # depth -> color rotation
-    t: NDArray        # depth -> color translation (m)
+    @property
+    def K(self) -> NDArray:
+        return np.array([[self.fx, 0.0, self.cx],
+                         [0.0, self.fy, self.cy],
+                         [0.0, 0.0, 1.0]])
 
 
 class ObjectDetection(Node):
@@ -428,7 +427,8 @@ class ObjectDetection(Node):
         self.declare_parameter("clear_db_on_no_detection", True)
         self.declare_parameter("max_image_width", 640)
         self.declare_parameter("target_frame", "camera_tool_link")
-        self.declare_parameter("snapshot_mode", True)  #
+        self.declare_parameter("snapshot_mode", True) 
+        
 
         # Safety relevant declaration
         self.declare_parameter("heartbeat_period", 0.05)
@@ -520,12 +520,8 @@ class ObjectDetection(Node):
         self._frames_processed = 0
         self._frames_skipped = 0
 
-        # Camera intrinsics; populated asynchronously by rgb_info_callback.
-        # Until they arrive, _process_data cannot build 3D geometry.
-        self.camera_model: CameraModel = None
-        self._rgb_camera_intrinsics_set = False
-        self._depth_camera_intrinsics_set = False
-        
+       
+                
 
         # Service clients.
         self.service_client_group = MutuallyExclusiveCallbackGroup()
@@ -562,6 +558,16 @@ class ObjectDetection(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
 
+
+        # Camera intrinsics; populated asynchronously by rgb_info_callback.
+        # Until they arrive, _process_data cannot build 3D geometry.
+        self._color_intr: Intrinsics | None = None
+        self._depth_intr: Intrinsics | None = None
+        # Precompute the (u-cx)/fx to compute pointcloud faster
+        self._depth_x_ray: NDArray[np.float32] | None = None
+        # Precompute the (v-cy)/fy to compute pointcloud faster
+        self._depth_y_ray: NDArray[np.float32] | None = None
+        
         # Subscribe to camera rgb info (async; sets intrinsics once available).
         self.create_subscription(
             CameraInfo,
@@ -570,7 +576,7 @@ class ObjectDetection(Node):
             qos_profile=1,
         )
 
-        # Subscribe to camera rgb info (async; sets intrinsics once available).
+        # Subscribe to camera detph info (async; sets intrinsics once available).
         self.create_subscription(
             CameraInfo,
             "camera_depth_info",
@@ -584,12 +590,12 @@ class ObjectDetection(Node):
         # Subscribe to RGB and depth image streams with synchronization.
         if self.use_depth:
             rgb_sub = Subscriber(self, Image, "camera_color_image")
-            pointcloud_sub = Subscriber(self, PointCloud2, "camera_point_cloud")
+            depth_sub = Subscriber(self, Image, "camera_depth_image")
 
             # queue_size=1 buffers only a single synchronized pair, which
             # prevents OOM during slow inference and reduces swap pressure.
             self.sync = ApproximateTimeSynchronizer(
-                [rgb_sub, pointcloud_sub],
+                [rgb_sub, depth_sub],
                 queue_size=1,
                 slop=self.sync_tolerance,
             )
@@ -604,7 +610,7 @@ class ObjectDetection(Node):
             )
             self.get_logger().info("Subscribed to camera_color_image topic")
         self.color_image: Optional[Image] = None
-        self.pointcloud: Optional[PointCloud2] = None
+        self.depth_image: Optional[Image] = None
 
         self.segmented_image_pub = self.create_publisher(Image, "/vision/segmented_image", qos_profile=1)
         self.debug_pointcloud_pub = self.create_publisher(PointCloud2, "/vision/debug_pc", qos_profile=1)
@@ -658,7 +664,7 @@ class ObjectDetection(Node):
     def _image_data_callback(
         self,
         rgb_msg: Image,
-        pointcloud_msg: PointCloud2 | None = None,
+        depth_msg: Image | None = None,
     ) -> None:
         """Cache the latest camera frame and, outside snapshot mode, process it.
 
@@ -673,18 +679,49 @@ class ObjectDetection(Node):
         """
         with self.vision_data_mutex:
             self.color_image = rgb_msg
-            self.pointcloud = pointcloud_msg
+            self.pointcloud = depth_msg
             if not self._snapshot_mode:
                 self._process_data(
                     rgb_msg,
-                    pointcloud_msg,
+                    depth_msg,
                     delete_old_entities=self._delete_old_entities,
                 )
+
+    def _depth_to_meters(self, depth_msg: Image) -> np.ndarray:
+        depth = self.bridge.imgmsg_to_cv2(depth_msg, desired_encoding="passthrough")
+        if depth_msg.encoding == "16UC1":
+            return depth.astype(np.float32) * 0.001
+        if depth_msg.encoding == "32FC1":
+            return depth.astype(np.float32)          # already meters
+        raise ValueError(f"Unsupported depth encoding: {depth_msg.encoding}")
+
+    def _create_pointcloud(self, depth_msg: Image | None) -> PointCloud2 | None:
+        """Back-project a depth image into a point cloud in the depth optical frame."""
+        x_ray, y_ray = self._depth_x_ray, self._depth_y_ray
+        if depth_msg is None or x_ray is None or y_ray is None:
+            return None
+
+        Z = self._depth_to_meters(depth_msg)
+        if Z.shape != x_ray.shape:
+            self.get_logger().warn(f"Depth image {Z.shape} does not match camera_info {x_ray.shape}")
+            return None
+
+        valid = Z > 0
+        z = Z[valid]
+        arr = np.zeros(z.shape[0], dtype=[("x", np.float32), ("y", np.float32), ("z", np.float32)])
+        arr["x"] = x_ray[valid] * z
+        arr["y"] = y_ray[valid] * z
+        arr["z"] = z
+
+        pc_msg = array_to_pointcloud2(arr)
+        pc_msg.header = depth_msg.header
+        return pc_msg 
+
 
     def _process_data(
         self,
         rgb_msg: Image,
-        pointcloud_msg: PointCloud2 | None = None,
+        depth_msg: Image | None = None,
         delete_old_entities: bool = False,
         mask_hand: bool = False,
         extra_models: List[int] | None = None,
@@ -734,11 +771,13 @@ class ObjectDetection(Node):
         preprocess_ms = (time.perf_counter() - t_pre) * 1000
 
         # DEPTH PREPARATION
+        # compute the pointcloud on-demand since realsense driver was turned off
+        pointcloud_msg = self._create_pointcloud(depth_msg) if self.use_depth else Non
         structured_points = None
         camera_points_idxs = None
         points_header = None
 
-        if pointcloud_msg is not None and self.use_depth and self.camera_intrinsics_matrix is not None:
+        if pointcloud_msg is not None and self.use_depth and self._color_intr is not None:
             # (a) Express the points in target_frame, which is what the entity
             # poses are reported in. Time(seconds=0.0) requests the latest
             # available transform, as this pair is expected to be static.
@@ -777,24 +816,22 @@ class ObjectDetection(Node):
                 timeout=Duration(seconds=1.0),
             )
             depth_to_color: NDArray = ros2_numpy.numpify(depth_to_color_msg.transform)
+            np_points = pointcloud2_to_xyz_array(pointcloud_msg).transpose(1, 0)            # (3, N), depth frame
+            np_points = np.concatenate([np_points, np.ones((1, np_points.shape[1]))])       # (4, N)
+            np_points = depth_to_color @ np_points                                          # → color frame
 
-            np_points = pointcloud2_to_xyz_array(pointcloud_msg)
-            np_points = np_points.transpose(1, 0)
-            np_points = np.concatenate([np_points, np.ones((1, np_points.shape[-1]))])
-            np_points = depth_to_color @ np_points
-            camera_points = self.camera_intrinsics_matrix @ np_points[:3]
-            # Perspective divide, leaving homogeneous pixel coordinates (u, v).
-            camera_points = camera_points / camera_points[2]
-            camera_points = camera_points[:2]
-            camera_points_idxs = camera_points.astype(np.int32)
-            # Swap to (row, column) order so the result indexes a mask directly.
-            camera_points_idxs[[0, 1]] = camera_points_idxs[[1, 0]]
-            # Points projecting outside the image are clamped to the border
-            # rather than dropped, which keeps this array index-aligned with
-            # structured_points.
-            camera_points_idxs[0] = np.clip(camera_points_idxs[0], 0, original_height - 1)
-            camera_points_idxs[1] = np.clip(camera_points_idxs[1], 0, original_width - 1)
+            camera_points = self._color_intr.K @ np_points[:3]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                uv = np.round(camera_points[:2] / camera_points[2])
 
+            # Keep only points in front of the color camera that land inside the image.
+            visible = (
+                (camera_points[2] > 0)
+                & (uv[0] >= 0) & (uv[0] < original_width)
+                & (uv[1] >= 0) & (uv[1] < original_height)
+            )
+            camera_points_idxs = uv[[1, 0]][:, visible].astype(np.int32)   # (row, col)
+            structured_points = structured_points[visible] 
             points_header = deepcopy(pointcloud_msg.header)
             points_header.frame_id = self.target_frame
 
@@ -1012,47 +1049,22 @@ class ObjectDetection(Node):
                 continue
 
     def rgb_info_callback(self, msg: CameraInfo) -> None:
-        """Extract camera intrinsics from CameraInfo message.
-
-        The intrinsics are required to project the point cloud into the color
-        image; until the first message arrives `_process_data` cannot produce
-        entities.
-
-        Args:
-            msg: `sensor_msgs/CameraInfo` message with intrinsic matrix K.
-        """
-
-        K = np.array(msg.k, dtype=float).reshape(3, 3)
-        self.camera_model.color.from_msg(msg=msg)
-        self.camera_intrinsics_matrix = K
-
-        if not self._rgb_camera_intrinsics_set:
-            self._rgb_camera_intrinsics_set = True
-            self.get_logger().info(
-                f"Camera intrinsics set: {msg.width}x{msg.height}, "
-                f"fx={K[0, 0]:.1f}, fy={K[1, 1]:.1f}")
+        if self._color_intr is not None:
+            return
+        self._color_intr = Intrinsics.from_msg(msg)
+        self.get_logger().info(f"Color intrinsics set: {msg.width}x{msg.height}, "
+                            f"fx={self._color_intr.fx:.1f}, fy={self._color_intr.fy:.1f}")
 
     def depth_info_callback(self, msg: CameraInfo) -> None:
-            """Extract camera intrinsics from CameraInfo message.
-    
-            The intrinsics are required to project the point cloud into the color
-            image; until the first message arrives `_process_data` cannot produce
-            entities.
-    
-            Args:
-                msg: `sensor_msgs/CameraInfo` message with intrinsic matrix K.
-            """
-    
-            K = np.array(msg.k, dtype=float).reshape(3, 3)
-            self.camera_model.depth.from_msg(msg=msg)
-            self.depth_camera_intrinsics_matrix = K
-    
-            if not self._depth_camera_intrinsics_set:
-                self._depth_camera_intrinsics_set = True
-                self.get_logger().info(
-                    f"Camera intrinsics set: {msg.width}x{msg.height}, "
-                    f"fx={K[0, 0]:.1f}, fy={K[1, 1]:.1f}")
-
+        if self._depth_intr is not None:
+            return
+        intr = Intrinsics.from_msg(msg)
+        u, v = np.meshgrid(np.arange(intr.width), np.arange(intr.height))
+        self._depth_x_ray = ((u - intr.cx) / intr.fx).astype(np.float32)
+        self._depth_y_ray = ((v - intr.cy) / intr.fy).astype(np.float32)
+        self._depth_intr = intr
+        self.get_logger().info(f"Depth intrinsics set: {msg.width}x{msg.height}, "
+                            f"fx={intr.fx:.1f}, fy={intr.fy:.1f}")
         
 
     def _run_yolo_inference(self, rgb_image: np.ndarray, model: Any) -> tuple[Any, int]:

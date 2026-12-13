@@ -11,6 +11,7 @@ works at runtime). Defaults = SRDF state "hand_open". Set them to the real hand 
 octomap self-filter masks the fingers where they actually are.
 Do NOT run this together with a real hand driver / joint_state_broadcaster for the hand.
 """
+
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node

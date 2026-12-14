@@ -62,6 +62,7 @@ from ros2_numpy.point_cloud2 import (
     pointcloud2_to_array,
     pointcloud2_to_xyz_array,
 )
+import numpy.lib.recfunctions as rfn
 from sensor_msgs.msg import CameraInfo, Image, PointCloud2
 from sklearn.cluster import DBSCAN
 from tf2_ros import Buffer, TransformListener
@@ -834,6 +835,21 @@ class ObjectDetection(Node):
             )
             camera_points_idxs = uv[[1, 0]][:, visible].astype(np.int32)   # (row, col)
             structured_points = structured_points[visible] 
+
+            # (c) Colorize: sample the color image at each point's pixel and pack it
+            # into a float32 "rgb" field (PCL convention), so RViz can render it.
+            color_image = self.bridge.imgmsg_to_cv2(rgb_msg, desired_encoding="bgr8")
+            bgr = color_image[camera_points_idxs[0], camera_points_idxs[1]].astype(np.uint32)  # (N, 3)
+            rgb_packed = ((bgr[:, 2] << 16) | (bgr[:, 1] << 8) | bgr[:, 0]).astype(np.uint32)
+            rgb_float = rgb_packed.view(np.float32)
+
+            if "rgb" in structured_points.dtype.names:
+                structured_points["rgb"] = rgb_float
+            else:
+                structured_points = rfn.append_fields(
+                    structured_points, "rgb", rgb_float, dtypes=np.float32, usemask=False
+                )
+
             points_header = deepcopy(pointcloud_msg.header)
             points_header.frame_id = self.target_frame
 
@@ -850,6 +866,7 @@ class ObjectDetection(Node):
         # Snapshot the existing entities before inserting anything, so the
         # deletion below cannot remove entities this frame just added.
         old_entity_ids = self._kb_get_entities_for_deletion()
+        pc_mask_debug = []
 
         for model_id in model_ids:
             model = self._model_registry.get_model(model_id)
@@ -890,20 +907,28 @@ class ObjectDetection(Node):
                     if self.get_parameter("use_clustering").get_parameter_value().bool_value:
                         entity_points = self.cluster_entity_points(entity_points)
 
-                    if len(entity_points) == 0:
+                    #entity_points = np.atleast_1d(entity_points)
+                    if entity_points.size == 0:
                         continue
 
                     entity_pointcloud = array_to_pointcloud2(entity_points)
                     entity_pointcloud.header.stamp = points_header.stamp
                     entity_pointcloud.header.frame_id = points_header.frame_id
-                    self.debug_pointcloud_pub.publish(entity_pointcloud)
-
+                    #self.debug_pointcloud_pub.publish(entity_pointcloud)
+                    pc_mask_debug.append(entity_points)
                     label = result.names[int(result.boxes.cls[i].item())]
                     if label not in self._label_definitions:
                         self.get_logger().warn(f"No label definition for '{label}', defaulting to pickable/unknown")
                     all_entities.append(create_entity(label, entity_points, entity_pointcloud.header, self._label_definitions))
 
         # VISUALIZE
+        if pc_mask_debug and points_header is not None:
+            combined = np.concatenate(pc_mask_debug)
+            combined_cloud = array_to_pointcloud2(combined)
+            combined_cloud.header.stamp = points_header.stamp
+            combined_cloud.header.frame_id = points_header.frame_id
+            self.debug_pointcloud_pub.publish(combined_cloud)
+
         if self.visualize and annotated_image is not None:
             self.segmented_image_pub.publish(self.bridge.cv2_to_imgmsg(annotated_image, "bgr8"))
 

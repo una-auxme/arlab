@@ -39,6 +39,8 @@ class BehaviorTreeController:
                     f"Cannot resume unknown process/action {target}; "
                     "checkpoint retained instead of skipping the entire task"
                 )
+        if self.tree is not None:
+            self.tree.shutdown()
         self.tree = py_trees.trees.BehaviourTree(root)
         self.tree.setup(tts_publisher=self.tts_publisher)
         self.is_paused = False

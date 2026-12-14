@@ -4,6 +4,7 @@ import rclpy
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
+from tf2_ros import Buffer, TransformListener
 from arlab_common_interfaces.msg import TtsOutput
 
 from .blackboard import BTBlackboard
@@ -21,6 +22,12 @@ class DecisionMaker(Node):
         bt_tick_rate_hz = self.declare_parameter("bt_tick_rate_hz", 5.0).value
         if bt_tick_rate_hz <= 0:
             raise ValueError("BT tick rate must be positive")
+
+        self.declare_parameter('robot_base_frame', 'ranger_base_link')
+        self.declare_parameter('arm_frame', 'base_link')
+        self.declare_parameter('snapshot_camera_frame', 'camera_gripper_color_optical_frame')
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
 
         logger = self.get_logger()
         blackboard = BTBlackboard()

@@ -11,7 +11,7 @@ setup(
     packages=find_packages(exclude=["test"]),
     data_files=[
         ("share/ament_index/resource_index/packages", ["resource/" + package_name]),
-        ("share/" + package_name, ["package.xml", "README.md", "architecture.svg"]),
+        ("share/" + package_name, ["package.xml", "README.md"]),
     ],
     install_requires=["setuptools", "py_trees", "pydot", "graphviz", "transitions"],
     zip_safe=True,
@@ -23,7 +23,6 @@ setup(
     entry_points={
         "console_scripts": [
             "decision_maker = arlab_decision_making.main:main",
-            "decision_maker_demo = arlab_decision_making.demo:main",
         ],
     },
 )

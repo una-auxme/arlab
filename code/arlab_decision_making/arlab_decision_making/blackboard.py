@@ -15,6 +15,9 @@ class BTBlackboard:
         self.bb.register_key("memory_action_name", access=Access.WRITE)
         self.bb.register_key("retry_flag", access=Access.WRITE)
 
+        self.bb.register_key("held_entity_id", access=Access.WRITE)
+        self.bb.register_key("snapshot_entities", access=Access.WRITE)
+
         # Nur beim Start einer NEUEN Task setzen, nicht bei BT-Wiederaufnahme.
         self.reset_for_new_task()
 
@@ -40,3 +43,5 @@ class BTBlackboard:
         self.bb.memory_process_name = None
         self.bb.memory_action_name = None
         self.bb.retry_flag = False
+        self.bb.held_entity_id = None
+        self.bb.snapshot_entities = {}

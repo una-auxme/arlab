@@ -8,6 +8,7 @@ processes and actions are skipped, while later ones execute normally.
 import py_trees
 from py_trees.common import Access, Status
 from .tasks.prototype_actions.text_to_speech import Text_to_speech
+from .tasks.prototype_actions.ask_for_help import AskForHelp
 
 
 ACTION_DESCRIPTIONS = {
@@ -119,7 +120,7 @@ class AnnounceAction(Text_to_speech):
 def with_action_resume(action: py_trees.behaviour.Behaviour):
     """Check resume, announce the action, then execute it."""
     children = [CheckResumeAction(action.PROCESS_ID, action.ACTION_ID)]
-    if not isinstance(action, Text_to_speech):
+    if not isinstance(action, (Text_to_speech, AskForHelp)):
         children.append(AnnounceAction(action))
     children.append(action)
 

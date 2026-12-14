@@ -175,13 +175,6 @@ simulierten Aktionen abgearbeitet werden. In `~/state` (am
 `decision_maker`-Node) stehen `current_process`, `current_action` und
 `retry_pending` im Status-JSON.
 
-Ohne ROS-Node mit installiertem `py_trees`:
-
-```bash
-python -m arlab_decision_making.demo --task laundry
-python -m arlab_decision_making.demo --task pick_and_place --heartbeat-pause
-```
-
 ## Tests und Grenzen
 
 ```bash

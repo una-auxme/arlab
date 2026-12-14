@@ -14,20 +14,20 @@ from . import fetching_milk
 from . import completion
 
 
-def create_tree():
+def create_tree(node=None):
     return py_trees.composites.Sequence(
         name="Pick and Place",
         memory=True,
         children=[
-            entering_dishwasher_preparation.create_process(),
-            placing_plate.create_process(),
-            placing_cutlery.create_process(),
-            sorting_into_shelf.create_process(),
-            disposing_of_trash.create_process(),
-            sorting_extra_surface.create_process(),
-            preparing_bowl_and_spoon.create_process(),
-            fetching_cereal.create_process(),
-            fetching_milk.create_process(),
-            completion.create_process(),
+            entering_dishwasher_preparation.create_process(node),
+            placing_plate.create_process(node),
+            placing_cutlery.create_process(node),
+            sorting_into_shelf.create_process(node),
+            disposing_of_trash.create_process(node),
+            sorting_extra_surface.create_process(node),
+            preparing_bowl_and_spoon.create_process(node),
+            fetching_cereal.create_process(node),
+            fetching_milk.create_process(node),
+            completion.create_process(node),
         ],
     )

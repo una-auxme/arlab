@@ -1,40 +1,22 @@
-"""Announce task completion after the preceding processes succeed."""
-"""Announce task completion after the preceding processes succeed."""
+"""Task process using reusable prototype actions."""
 
 import py_trees
-from py_trees.common import Access, Status
-from ...resume_conditions import (
-    with_action_resume, with_process_resume,
-)
+from ...resume_conditions import with_action_resume, with_process_resume
+from ..prototype_actions.text_to_speech import Text_to_speech
 
 PROCESS_ID = 'laundry.complete'
 
-class Completion(py_trees.behaviour.Behaviour):
-    """PDF state: Completion."""
 
-    PROCESS_ID = PROCESS_ID
-    ACTION_ID = 'laundry.enter.completion_state'
-
-    def __init__(self):
-        super().__init__(name='Completion')
-        self.bb = py_trees.blackboard.Client(name='laundry:Completion')
-        self.bb.register_key("memory_process_name", access=Access.WRITE)
-        self.bb.register_key("memory_action_name", access=Access.WRITE)
-
-    def update(self):
-        self.bb.memory_process_name = self.PROCESS_ID
-        self.bb.memory_action_name = self.ACTION_ID
-        return Status.SUCCESS
-
-
-def create_process():
+def create_process(node=None):
     sequence = py_trees.composites.Sequence(
         name='Completion',
         memory=True,
         children=[
-            with_action_resume(
-                Completion()
-            ),
+            with_action_resume(Text_to_speech(
+                name='Announce task completion', process_id=PROCESS_ID,
+                action_id=PROCESS_ID + '.announce_task_completion',
+                text_output='The laundry task is completed.',
+            )),
         ],
     )
     return with_process_resume(PROCESS_ID, sequence)

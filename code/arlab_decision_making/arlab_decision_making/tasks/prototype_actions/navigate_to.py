@@ -1,10 +1,10 @@
 import py_trees
 from py_trees.common import Access, Status
-from action_msgs.msg import GoalStatus
-from arlab_common_interfaces.action import MovementAction
+from math import isfinite
+from nav2_msgs.action import NavigateToPose
 from arlab_knowledge_interfaces.msg import Result
-from arlab_knowledge_interfaces.srv import GetEntities
-from rclpy.action import ActionClient
+from arlab_knowledge_interfaces.srv import GetEntities, GetEntity
+from .action_call import ActionCall, ros_client
 
 
 class NavigateTo(py_trees.behaviour.Behaviour):
@@ -13,78 +13,78 @@ class NavigateTo(py_trees.behaviour.Behaviour):
         self.PROCESS_ID = process_id
         self.ACTION_ID = action_id
         self.entity_type = entity_type
-        self.entity_id = None
-        self.entities_client = node.create_client(
-            GetEntities, '/arlab/knowledge/get_entities')
-        self.action_client = ActionClient(
-            node, MovementAction, '/movement/action')
-
+        self.node = node
+        self.entities_client = ros_client(node, GetEntities, '/arlab/knowledge/get_entities')
+        self.entity_client = ros_client(node, GetEntity, '/arlab/knowledge/get_entity')
+        self.action_client = ros_client(node, NavigateToPose, '/navigate_to_pose', action=True)
         self.bb = self.attach_blackboard_client(name=action_id)
-        self.bb.register_key('memory_process_name', access=Access.WRITE)
-        self.bb.register_key('memory_action_name', access=Access.WRITE)
+        for key in ('memory_process_name', 'memory_action_name'):
+            self.bb.register_key(key, access=Access.WRITE)
 
     def initialise(self):
-        self.entity_id = None
         self.entities_future = None
-        self.goal_future = None
-        self.result_future = None
+        self.entity_future = None
+        self.candidates = None
+        self.goal = None
+        self.call = ActionCall(self.action_client)
 
     def update(self):
         self.bb.memory_process_name = self.PROCESS_ID
         self.bb.memory_action_name = self.ACTION_ID
-
+        if self.action_client is None:
+            self.logger.error('ROS node required for execution')
+            return Status.FAILURE
         try:
             if self.entities_future is None:
                 if not self.entities_client.service_is_ready():
                     return Status.RUNNING
-                request = GetEntities.Request()
-                request.entity_type.id = self.entity_type
-                self.entities_future = self.entities_client.call_async(request)
-
+                req = GetEntities.Request()
+                req.entity_type.id = self.entity_type
+                self.entities_future = self.entities_client.call_async(req)
             if not self.entities_future.done():
                 return Status.RUNNING
-
-            if self.goal_future is None:
-                response = self.entities_future.result()
-                if response.result.result_type != Result.SUCCESS or not response.entities:
+            if self.candidates is None:
+                res = self.entities_future.result()
+                if res.result.result_type != Result.SUCCESS:
                     return Status.FAILURE
-                self.entity_id = response.entities[0]
-
-                # The existing prototype targets the 291-move-to-entity interface.
-                goal = MovementAction.Goal()
-                if not hasattr(goal, 'entityid'):
-                    self.logger.error('MovementAction has no entityid field')
-                    return Status.FAILURE
-
-                if not self.action_client.server_is_ready():
+                self.candidates = list(res.entities)
+            if self.goal is None:
+                if self.entity_future is None:
+                    if not self.candidates:
+                        self.logger.error('No annotated approach pose in map')
+                        return Status.FAILURE
+                    if not self.entity_client.service_is_ready():
+                        return Status.RUNNING
+                    self.entity_future = self.entity_client.call_async(
+                        GetEntity.Request(entityid=self.candidates.pop(0)))
+                if not self.entity_future.done():
                     return Status.RUNNING
-                goal.cmd = 'move_to_entity'
-                goal.entityid = self.entity_id
-                self.goal_future = self.action_client.send_goal_async(goal)
-
-            if not self.goal_future.done():
-                return Status.RUNNING
-
-            if self.result_future is None:
-                handle = self.goal_future.result()
-                if not handle.accepted:
+                res = self.entity_future.result()
+                data = res.data
+                q = data.pose.orientation
+                # The RViz-annotated approach pose is in map and has a valid orientation.
+                # Vision centroids do not have an orientation and are not nav goals.
+                norm = q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w
+                if (res.result.result_type != Result.SUCCESS or
+                        data.pose_reference_frame != 'map' or not isfinite(norm) or
+                        abs(norm - 1.) > 0.01 or not all(isfinite(v) for v in
+                        (data.pose.position.x, data.pose.position.y, data.pose.position.z))):
+                    self.entity_future = None
+                    return Status.RUNNING
+                self.goal = NavigateToPose.Goal()
+                self.goal.pose.header.frame_id = 'map'
+                self.goal.pose.header.stamp = self.node.get_clock().now().to_msg()
+                self.goal.pose.pose = data.pose
+            status = self.call.tick(self.goal)
+            if status == Status.SUCCESS:
+                if getattr(self.call.response.result, 'error_code', 0) != 0:
                     return Status.FAILURE
-                self.result_future = handle.get_result_async()
-
-            if not self.result_future.done():
-                return Status.RUNNING
-
-            result = self.result_future.result()
-            if (result.status != GoalStatus.STATUS_SUCCEEDED or
-                    not result.result.success):
-                return Status.FAILURE
-
-            self.logger.info(f'{self.ACTION_ID} Succeeded')
-            return Status.SUCCESS
+                self.logger.info(f'{self.ACTION_ID} Succeeded')
+            return status
         except Exception as exc:
             self.logger.error(str(exc))
             return Status.FAILURE
 
     def terminate(self, new_status):
-        if new_status != Status.SUCCESS and self._result is not None:
-            self._client.cancel(self._result)
+        if new_status == Status.INVALID:
+            self.call.cancel()

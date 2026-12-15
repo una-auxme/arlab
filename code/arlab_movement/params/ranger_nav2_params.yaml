@@ -138,9 +138,11 @@ controller_server:
         cost_weight: 3.81
         near_collision_cost: 253
         critical_cost: 300.0
-        consider_footprint: false
+        # check the full footprint polygon, the robot is not circular
+        consider_footprint: true
         collision_cost: 1000000.0
-        near_goal_distance: 1.0
+        # inside this distance to the goal only collisions are penalized, not closeness to obstacles
+        near_goal_distance: 0.5
         trajectory_point_step: 2
       PathAlignCritic:
         enabled: true
@@ -177,7 +179,8 @@ local_costmap:
       width: 3
       height: 3
       resolution: 0.05
-      robot_radius: 0.22
+      # Ranger base + UR chassis outline in ranger_base_link (x -0.336..0.274, y +-0.25) plus ~2-3 cm margin
+      footprint: "[[0.30, 0.27], [0.30, -0.27], [-0.36, -0.27], [-0.36, 0.27]]"
       plugins: ["voxel_layer", "inflation_layer"]
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
@@ -215,7 +218,8 @@ global_costmap:
       publish_frequency: 1.0
       global_frame: map
       robot_base_frame: ranger_base_link
-      robot_radius: 0.22
+      # same outline as local_costmap, keep both in sync
+      footprint: "[[0.30, 0.27], [0.30, -0.27], [-0.36, -0.27], [-0.36, 0.27]]"
       resolution: 0.05
       track_unknown_space: true
       plugins: ["static_layer", "obstacle_layer", "inflation_layer"]

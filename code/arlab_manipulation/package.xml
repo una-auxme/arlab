@@ -17,6 +17,9 @@
   <!-- Runtime dependencies -->
   <exec_depend>rosidl_default_runtime</exec_depend>
 
+  <!-- PointCloud2: rate check of the depth_clip_relay in manipulation_local_safety -->
+  <exec_depend>sensor_msgs</exec_depend>
+
   <!-- Indicates this package provides ROS interfaces -->
   <member_of_group>rosidl_interface_packages</member_of_group>
 

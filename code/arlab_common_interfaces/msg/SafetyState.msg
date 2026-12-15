@@ -27,3 +27,7 @@ int32 MOVEMENT_SLAM_FAILED=1100
 int32 MOVEMENT_NAV2_FAILED=1101
 
 # Manipulation (SafetyModule.MANIPULATION): 1200-1299
+# depth_clip_relay: no point cloud on /camera_gripper/depth_clipped/points within the timeout
+int32 MANIPULATION_DEPTH_RELAY_NO_DATA=1210
+# depth_clip_relay: point clouds arrive, but below the min. rate
+int32 MANIPULATION_DEPTH_RELAY_RATE_LOW=1211

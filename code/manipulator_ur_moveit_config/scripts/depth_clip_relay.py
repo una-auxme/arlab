@@ -8,6 +8,11 @@ remove ghost voxels caused by the Mia hand in front of the camera; dropped pixel
 Points near or below the floor of the robot (z < min_z in floor_frame) are treated like far pixels: the floor clears
 the space in front of it but gives no voxels.
 
+Safety: the relay sends no heartbeat. manipulation_local_safety watches the output of the depth_clip_relay published
+to the topic /camera_gripper/depth_clipped/points. The limits needed to create a good voxelmap (min. rate, timeout)
+are defined in manipulation_local_safety. If changes are made to this file or the depth_clip_relay.yaml file that
+influence the output rate: check the limits in manipulation_local_safety.
+
 Launch with:
     `ros2 launch manipulator_ur_moveit_config depth_clip_relay.launch.py`
 

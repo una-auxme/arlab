@@ -3,15 +3,17 @@
 Tracks heartbeat messages from local module nodes and sends global heartbeat
 messages to the CentralSafetyNode.
 
-TODO: Implement actual safety checks in `local_safety_checks()`.
+Checks in local_safety_checks(): output rate of the depth_clip_relay, which sends no heartbeat.
 
 Maintainers:
    Marc Stumpp <marc.stumpp@uni-a.de>
 """
 
+import time
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import Int32, Int32MultiArray
+from sensor_msgs.msg import PointCloud2
 from arlab_common_interfaces.msg import SafetyState, SafetyModule
 
 
@@ -57,6 +59,25 @@ class ManipulationLocalSafety(Node):
             10,
         )
 
+        # depth_clip_relay check variables. Sends no heartbeat -> is watched by its output
+        self.depth_clip_relay_topic = "/camera_gripper/depth_clipped/points"
+        self.depth_min_hz = 7.0 # target set in depth_clip_relay is 15 hz
+        self.depth_timeout_sec = 0.4
+
+        # Counted from the start of this node, not from the first point cloud: a relay that never starts
+        # is reported too. Must cover the relay's startup on the robot (camera, camera_info, TF), measure it there.
+        self.depth_startup_time = 10.0  # time after start until data must arrive (sec)
+        self.depth_rate_window_sec = 1.0
+        self.depth_rate_low = False  # result of the last rate measurement, kept until the next one
+
+        self.start_time = time.monotonic()
+        self.depth_last_msg = None  # time of the last point cloud received, None = none yet
+        self.depth_count = 0  # output received since depth_count_start
+        self.depth_count_start = time.monotonic()
+
+        # Count the poutput of the depth_clip_relay. raw=True: only arrival counts, no check of quality.
+        self.create_subscription(PointCloud2, self.depth_clip_relay_topic, self.depth_clip_relay_callback, 10, raw=True)
+
     def pub_module_heartbeat(self) -> None:
         """Publish a global heartbeat to the CentralSafetyNode.
 
@@ -68,7 +89,7 @@ class ManipulationLocalSafety(Node):
         """
         msg = Int32MultiArray()
         msg.data = [self.module_id, self.health_state]
-        self.get_logger().info(f"Publishing heartbeat: {list(msg.data)}")
+        self.get_logger().debug(f"Publishing heartbeat: {list(msg.data)}")
         self.pub_global_heartbeat.publish(msg)
 
         # Reset health_state after publishing
@@ -87,12 +108,22 @@ class ManipulationLocalSafety(Node):
         node_id = msg.data
         self.module_node_table[node_id] = True
 
+    def depth_clip_relay_callback(self, _msg: bytes) -> None:
+        """Record the arrival of an output (point cloud) from the depth_clip_relay.
+
+        Args:
+            _msg: Serialized PointCloud2 (raw=True), not used.
+        """
+        self.depth_last_msg = time.monotonic()
+        self.depth_count += 1
+
     def reset_module_node_table(self) -> None:
         """Reset the is_alive state of tracked nodes.
 
         Notes:
             - Marks non-responsive nodes with their ID in health_state.
               The node ID is the error code for a node timeout, see SafetyNode.msg.
+            - Runs local_safety_checks.
             - Sends updated heartbeat to CentralSafetyNode.
         """
         for node_id, is_alive in self.module_node_table.items():
@@ -102,15 +133,51 @@ class ManipulationLocalSafety(Node):
             else:
                 self.module_node_table[node_id] = False
 
+        self.local_safety_checks()
         self.pub_module_heartbeat()
 
     def local_safety_checks(self) -> None:
-        """Design and implement local safety checks here.
+        """Run all checks of the module and put the first error into health_state.
 
         Notes:
-            - This method can set health_state to error codes from the module's
-              range in SafetyState.msg to indicate local subsystem errors.
+            - Every check runs in every cycle, so each one keeps its own state up to date.
+            - A heartbeat timeout found before keeps priority (one code per cycle).
         """
+        errors = [
+            self.check_depth_relay(),
+            # add new checks here
+        ]
+        for error in errors:
+            if error != SafetyState.OK and self.health_state == SafetyState.OK:
+                self.health_state = error
+
+    def check_depth_relay(self) -> int:
+        """Check the output of the depth_clip_relay.
+
+        Returns:
+            int: SafetyState.OK, MANIPULATION_DEPTH_RELAY_NO_DATA (no data within the timeout)
+            or MANIPULATION_DEPTH_RELAY_RATE_LOW (rate of the last window too low).
+        """
+        now = time.monotonic()
+        elapsed = now - self.depth_count_start
+
+        # Startup: no check yet, and the startup is not counted into the rate
+        if now - self.start_time < self.depth_startup_time:
+            self.depth_count, self.depth_count_start = 0, now
+            return SafetyState.OK
+
+        if self.depth_last_msg is None or now - self.depth_last_msg > self.depth_timeout_sec:
+            self.depth_count, self.depth_count_start = 0, now  # an outage is not counted into the rate
+            return SafetyState.MANIPULATION_DEPTH_RELAY_NO_DATA
+
+        # Measure the rate once per window, keep the result until the next measurement
+        if elapsed >= self.depth_rate_window_sec:
+            self.depth_rate_low = self.depth_count / elapsed < self.depth_min_hz
+            self.depth_count, self.depth_count_start = 0, now
+
+        if self.depth_rate_low:
+            return SafetyState.MANIPULATION_DEPTH_RELAY_RATE_LOW
+        return SafetyState.OK
 
 
 def main(args=None) -> None:

@@ -46,7 +46,7 @@ def generate_launch_description():
             {"sync_tolerance": 5.0},
             {"target_frame": LaunchConfiguration("target_frame")},
             {"snapshot_mode": True},
-            {"disable_safety_logs": "false"}
+            {"disable_safety_logs": "false"},
         ],
         arguments=[
             "--ros-args",

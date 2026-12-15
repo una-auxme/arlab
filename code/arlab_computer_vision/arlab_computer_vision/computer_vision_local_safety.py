@@ -39,7 +39,7 @@ class CVLocalSafety(Node):
 
         # Local heartbeat topic of the module, e.g., /arlab/movement/heartbeat for movement module
         self.declare_parameter("local_heartbeat_topic", "/arlab/computer_vision/heartbeat")  # Replace module_name with actual module
-    
+
         self.local_heartbeat_topic = str(self.get_parameter("local_heartbeat_topic").value)
 
         # Timer to reset the node table periodically

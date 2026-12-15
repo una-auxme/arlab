@@ -765,7 +765,7 @@ class ObjectDetection(Node):
 
         # DEPTH PREPARATION
         # compute the pointcloud on-demand since realsense driver was turned off
-        pointcloud_msg = self._create_pointcloud(depth_msg) if self.use_depth else Non
+        pointcloud_msg = self._create_pointcloud(depth_msg) if self.use_depth else None
         structured_points = None
         camera_points_idxs = None
         points_header = None

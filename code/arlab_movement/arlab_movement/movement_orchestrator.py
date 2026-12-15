@@ -23,12 +23,13 @@ import threading
 from datetime import datetime
 import time
 from typing import Optional, Tuple
+import shlex
 
 import rclpy
 import rclpy.executors
 from arlab_common_interfaces.action import MovementAction, VisionSnapshotAction
 from arlab_common_interfaces.msg import VisionSnapshotResponse
-from arlab_knowledge_interfaces.srv import AddMap
+from arlab_knowledge_interfaces.srv import AddMap, GetPose
 from lifecycle_msgs.msg import State
 from lifecycle_msgs.srv import GetState
 from nav_msgs.msg import OccupancyGrid, Odometry
@@ -40,6 +41,11 @@ from std_msgs.msg import Bool, Int32
 from std_srvs.srv import Trigger
 from arlab_knowledge_interfaces.msg import Result
 from arlab_common_interfaces.msg import SafetyNode, SafetyState
+from ament_index_python.packages import get_package_share_directory
+from geometry_msgs.msg import PoseStamped
+from nav2_msgs.action import NavigateToPose
+from action_msgs.msg import GoalStatus
+import tf2_ros
 
 
 class NavErr:
@@ -57,7 +63,13 @@ class NavErr:
     MAP_SAVE_FAILED = -30
     DB_SERVICE_UNAVAILABLE = -31
     DB_SAVE_FAILED = -32
+    DB_SERVICE_FAILED = -33
     ANNOTATE_SERVER_UNAVAILABLE = -40
+    NAV2_SERVER_UNAVAILABLE = -50
+    NAV2_GOAL_REJECTED = -51
+    NAV2_FAILED = -52
+    NAV2_CANCELLED = -53
+    NO_APPROACH_POSE = -54
 
 
 class NavigationOrchestrator(Node):
@@ -79,6 +91,10 @@ class NavigationOrchestrator(Node):
         self.declare_parameter("map_topic", "/map")
         self.declare_parameter("database_service", "/arlab/knowledge/add_map")
         self.declare_parameter("database_timeout", 10.0)
+        self.declare_parameter("slam_launch_file", "slam_async.launch.py")
+        self.declare_parameter("slam_params_file", "slam_params.yaml")
+        self.declare_parameter("nav_launch_file", "nav2.launch.py")
+        self.declare_parameter("nav_params_file", "nav2_params.yaml")
 
         # heartbeat to the local movement_local_safety node
         self.declare_parameter("heartbeat_period", 0.05)  # seconds between heartbeat messages
@@ -99,12 +115,24 @@ class NavigationOrchestrator(Node):
         self.declare_parameter("annotate_max_yaw_rate", 0.20)  # only fire when turning slower than this
         self.declare_parameter("annotate_server_timeout", 10.0)
 
+        # move to entity params
+        self.declare_parameter("nav_server_timeout", 10.0)
+        self.declare_parameter("get_pose_service", "/arlab/knowledge/get_pose")
+        self.declare_parameter("navigate_action", "/navigate_to_pose")
+        self.declare_parameter("robot_base_frame", "base_footprint")
+        self.declare_parameter("approach_distance", 0.0)  # m from entity center, 0 drives to the raw entity pose
+
         self.map_path = str(self.get_parameter("map_path").value)
         self.use_timestamp = bool(self.get_parameter("use_timestamp").value)
         self.save_to_database = bool(self.get_parameter("save_to_database").value)
         self.map_topic = str(self.get_parameter("map_topic").value)
         self.database_service = str(self.get_parameter("database_service").value)
         self.database_timeout = float(self.get_parameter("database_timeout").value)
+        self.slam_launch_file = str(self.get_parameter("slam_launch_file").value)
+        self.slam_params_file = self._resolve_params_file(str(self.get_parameter("slam_params_file").value))
+        self.nav_launch_file = str(self.get_parameter("nav_launch_file").value)
+        self.nav_params_file = self._resolve_params_file(str(self.get_parameter("nav_params_file").value))
+        self.use_sim_time = bool(self.get_parameter("use_sim_time").value)
 
         self.current_map: Optional[OccupancyGrid] = None
 
@@ -126,6 +154,16 @@ class NavigationOrchestrator(Node):
         self._annotate_timer = None
         self._odom_sub = None
         self._snap_lock = threading.Lock()
+
+        # move to entity clients, etc
+        self.get_pose_service = str(self.get_parameter("get_pose_service").value)
+        self.navigate_action = str(self.get_parameter("navigate_action").value)
+        self.nav_server_timeout = float(self.get_parameter("nav_server_timeout").value)
+        self.get_pose_client = self.create_client(GetPose, self.get_pose_service, callback_group=self.service_group)
+        self.nav_client = ActionClient(self, NavigateToPose, self.navigate_action, callback_group=self.action_group)
+        self.tf_buffer = tf2_ros.Buffer()
+        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+        self.robot_base_frame = str(self.get_parameter("robot_base_frame").value)
 
         # cache latest /map so map_save can send it to the knowledge base
         self.map_subscription = self.create_subscription(OccupancyGrid, self.map_topic, self.map_callback, 10)
@@ -267,6 +305,8 @@ class NavigationOrchestrator(Node):
                 err, msg = self.set_auto_annotate(enable, publish_status)
             elif cmd == "map_save":
                 err, msg = self.save_map(publish_status)
+            elif cmd == "move_to_entity":
+                err, msg = self.move_to_entity(goal_handle.request.entityid, goal_handle, publish_status)
             elif cmd == "stop_all":
                 publish_status("Stopping all navigation processes")
                 self.stop_all()
@@ -401,6 +441,38 @@ class NavigationOrchestrator(Node):
             self._report_stack_failure("slam", proc, f"state is not active: {response.current_state.label}")
 
     # process helpers
+    @staticmethod
+    def _resolve_params_file(path: str) -> str:
+        """
+        Resolve a params file relative path to arlab_movement/params.
+
+        Args:
+            path (str): Relative or absolute path to the params file.
+
+        Returns:
+            str: Absolute path or empty if 'path' is empty.
+        """
+        if not path or os.path.isabs(path):
+            return path
+        return os.path.join(get_package_share_directory("arlab_movement"), "params", path)
+
+    def _stack_launch_cmd(self, launch_file: str, params_arg: str, params_file: str) -> list:
+        """
+        Build the ros2 launch command for a navigation stack.
+
+        Args:
+            launch_file (str): launch file in arlab_movement.
+            params_arg (str): launch argument name for the params file.
+            params_file (str): absolute path to params file, empty to keep default.
+
+        Returns:
+            list: command and arguments for '_start_process'.
+        """
+        cmd = ["ros2", "launch", "arlab_movement", launch_file, f"use_sim_time:={str(self.use_sim_time).lower()}"]
+        if params_file:
+            cmd.append(f"{params_arg}:={params_file}")
+        return cmd
+
     def _start_process(self, cmd_list, name: str) -> Tuple[Optional[subprocess.Popen], int, str]:
         """
         Launch a command as a subprocess in its own process group.
@@ -427,7 +499,7 @@ class NavigationOrchestrator(Node):
             sourced_cmd = [
                 "bash",
                 "-c",
-                f"source {workspace_setup} && {' '.join(cmd_list)}",
+                f"source {workspace_setup} && {shlex.join(cmd_list)}",
             ]
 
             proc = subprocess.Popen(
@@ -482,7 +554,7 @@ class NavigationOrchestrator(Node):
     # commands
     def set_mapping(self, enable: bool, publish_status) -> Tuple[int, str]:
         """
-        Start or stop SLAM Toolbox (async) via arlab_movement/slam_async.launch.py.
+        Start or stop SLAM Toolbox (async) via `slam_launch_file` with `slam_params_file`.
 
         Args:
             enable (bool): True to start SLAM Toolbox, False to stop it.
@@ -501,8 +573,7 @@ class NavigationOrchestrator(Node):
                     self._slam_check_pending = False
                     self._slam_started_at = time.monotonic()
                     self.slam_process, err, msg = self._start_process(
-                        ["ros2", "launch", "arlab_movement", "slam_async.launch.py"],
-                        # ["ros2", "launch", "slam_toolbox", "online_async_launch.py"],
+                        self._stack_launch_cmd(self.slam_launch_file, "slam_params_file", self.slam_params_file),
                         "SLAM Toolbox",
                     )
                     return err, msg
@@ -514,7 +585,7 @@ class NavigationOrchestrator(Node):
 
     def set_nav(self, enable: bool, publish_status) -> Tuple[int, str]:
         """
-        Start or stop Nav2 via arlab_movement/nav2.launch.py.
+        Start or stop Nav2 via `nav_launch_file` with `nav_params_file`.
 
         This node only manages the stack, navigation goals are sent to Nav2 directly.
 
@@ -535,8 +606,7 @@ class NavigationOrchestrator(Node):
                     self._nav2_check_pending = False
                     self._nav_started_at = time.monotonic()
                     self.nav_process, err, msg = self._start_process(
-                        ["ros2", "launch", "arlab_movement", "nav2.launch.py"],
-                        # ["ros2", "launch", "nav2_bringup", "navigation_launch.py"],
+                        self._stack_launch_cmd(self.nav_launch_file, "params_file", self.nav_params_file),
                         "Nav2",
                     )
                     return err, msg
@@ -747,6 +817,162 @@ class NavigationOrchestrator(Node):
         speed = math.hypot(v.x, v.y)
         yaw_rate = abs(msg.twist.twist.angular.z)
         return p.x, p.y, yaw, speed, yaw_rate
+
+    # move to entity
+    def move_to_entity(self, entityid: int, goal_handle, publish_status) -> Tuple[int, str]:
+        """
+        Move to the pose of a knowledge base entity with Nav2.
+
+        Gets the entity pose via GetPose and sends it as NavigateToPose goal. If
+        `approach_distance` is > 0, a pose in front of the entity is used instead,
+        see `_approach_pose`. Needs Nav2 running, see `set_nav`. Blocks until Nav2
+        reports a result, see `_wait_for_nav_result`.
+
+        Args:
+            entityid (int): ID of the entity in the knowledge base.
+            goal_handle: The active action goal handle.
+            publish_status (Callable[[str], None]): Callback to publish feedback.
+
+        Returns:
+            Tuple:
+                - int: Error code (NavErr.OK on success)
+                - str: Status or error message
+        """
+        if not self.nav_client.wait_for_server(timeout_sec=self.nav_server_timeout):
+            return NavErr.NAV2_SERVER_UNAVAILABLE, "Nav2 action server not available"
+
+        if not self.get_pose_client.wait_for_service(timeout_sec=self.database_timeout):
+            return NavErr.DB_SERVICE_UNAVAILABLE, "GetPose service not available"
+
+        publish_status(f"Getting pose of entity {entityid}")
+        future = self.get_pose_client.call_async(GetPose.Request(entityid=entityid))
+        if not self._wait_for_future(future, self.database_timeout):
+            return NavErr.DB_SERVICE_UNAVAILABLE, "Timeout waiting for GetPose service"
+
+        resp = future.result()
+        if resp.result.result_type != Result.SUCCESS:
+            return NavErr.DB_SERVICE_FAILED, (
+                f"GetPose failed for entity {entityid} (result_type={resp.result.result_type}): {resp.result.error}"
+            )
+
+        if not resp.pose_reference_frame:
+            return NavErr.DB_SERVICE_FAILED, f"GetPose returned no pose_reference_frame for entity {entityid}"
+
+        entity_pose = PoseStamped()
+        entity_pose.header.frame_id = resp.pose_reference_frame
+        entity_pose.pose = resp.pose
+
+        goal = NavigateToPose.Goal()
+
+        # read per goal, so a `ros2 param set` takes effect without restarting the node
+        approach_distance = float(self.get_parameter("approach_distance").value)
+        if approach_distance > 0.0:
+            goal.pose = self._approach_pose(entity_pose, approach_distance)
+            if goal.pose is None:
+                return NavErr.NO_APPROACH_POSE, f"No approach pose for entity {entityid}"
+        else:
+            goal.pose = entity_pose
+
+        publish_status("Sending Nav2 goal.")
+        send_future = self.nav_client.send_goal_async(goal)
+        if not self._wait_for_future(send_future, self.nav_server_timeout):
+            return NavErr.NAV2_GOAL_REJECTED, "Timeout sending goal to Nav2"
+
+        nav_handle = send_future.result()
+        if not nav_handle.accepted:
+            return NavErr.NAV2_GOAL_REJECTED, "Nav2 goal rejected"
+
+        publish_status(f"Moving to entity {entityid}")
+        return self._wait_for_nav_result(nav_handle, goal_handle)
+
+    def _wait_for_future(self, future, timeout: float) -> bool:
+        """
+        Block until a future is done or the timeout expires.
+
+        Args:
+            future (Future): The future to wait for.
+            timeout (float): Maximum wait time in s.
+
+        Returns:
+            bool: True if the future is done, False on timeout.
+        """
+        done = threading.Event()
+        future.add_done_callback(lambda _: done.set())
+        return done.wait(timeout=timeout)
+
+    def _wait_for_nav_result(self, nav_handle, goal_handle) -> Tuple[int, str]:
+        """
+        Wait for the result of an accepted NavigateToPose goal.
+
+        Checks every 0.5 s if the MovementAction goal was cancelled or the Nav2
+        server is gone, so the goal cannot hang forever. A cancel is passed on to Nav2.
+
+        Args:
+            nav_handle (ClientGoalHandle): Handle of the accepted NavigateToPose goal.
+            goal_handle: The active action goal handle.
+
+        Returns:
+            Tuple:
+                - int: Error code (NavErr.OK on success)
+                - str: Status or error message
+        """
+        result_future = nav_handle.get_result_async()
+        done = threading.Event()
+        result_future.add_done_callback(lambda _: done.set())
+
+        while not done.wait(timeout=0.5):
+            if goal_handle.is_cancel_requested:
+                nav_handle.cancel_goal_async()
+                return NavErr.NAV2_CANCELLED, "MovementAction goal cancelled"
+            if not self.nav_client.server_is_ready():
+                return NavErr.NAV2_SERVER_UNAVAILABLE, "Nav2 server not available during navigation"
+
+        response = result_future.result()
+        if response.status == GoalStatus.STATUS_SUCCEEDED:
+            return NavErr.OK, "Goal reached"
+        if response.status == GoalStatus.STATUS_CANCELED:
+            return NavErr.NAV2_CANCELLED, "Nav2 goal cancelled"
+        return NavErr.NAV2_FAILED, (
+            f"Nav2 goal failed with status {response.status} (error_code={response.result.error_code}): {response.result.error_msg}"
+        )
+
+    def _approach_pose(self, entity_pose: PoseStamped, approach_distance: float) -> Optional[PoseStamped]:
+        """
+        Compute a pose `approach_distance` in front of the entity, facing it.
+
+        The pose lies on the line between robot and entity. Obstacles are not
+        checked, Nav2 fails if the pose is not reachable.
+
+        Args:
+            entity_pose (PoseStamped): The entity pose from the knowledge base.
+            approach_distance (float): Distance of the pose from the entity in m.
+
+        Returns:
+            PoseStamped or None: The approach pose in the entity frame, None if the
+                robot pose is unknown or the robot is at the entity pose.
+        """
+        try:
+            tf = self.tf_buffer.lookup_transform(entity_pose.header.frame_id, self.robot_base_frame, rclpy.time.Time())
+        except Exception as e:
+            self.get_logger().error(f"Transform lookup failed: {e}")
+            return None
+
+        ex, ey = entity_pose.pose.position.x, entity_pose.pose.position.y
+        dx = tf.transform.translation.x - ex
+        dy = tf.transform.translation.y - ey
+        dist = math.hypot(dx, dy)
+        if dist < 1e-3:
+            self.get_logger().info("Already at entity pose, no approach needed.")
+            return None
+
+        approach = PoseStamped()
+        approach.header.frame_id = entity_pose.header.frame_id
+        approach.pose.position.x = ex + dx / dist * approach_distance
+        approach.pose.position.y = ey + dy / dist * approach_distance
+        yaw = math.atan2(-dy, -dx)  # face entity
+        approach.pose.orientation.z = math.sin(yaw / 2.0)
+        approach.pose.orientation.w = math.cos(yaw / 2.0)
+        return approach
 
     @staticmethod
     def _angle_diff(a: float, b: float) -> float:

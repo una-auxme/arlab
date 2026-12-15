@@ -8,7 +8,7 @@ goal with a `cmd` and an `enable` flag. The orchestrator runs SLAM Toolbox and N
 as launch subprocesses, saves the current map to file and optionally to the
 knowledge base (arlab_knowledge), and can run auto-annotation: triggering CV
 snapshots while the robot drives, so detected objects are added to the map.
-Commands: mapping, nav, auto_annotate, map_save, stop_all.
+Commands: mapping, localization, nav, auto_annotate, map_save, stop_all.
 
 Maintainers:
     Jonas Platzer
@@ -37,6 +37,7 @@ from rclpy.action import ActionClient
 from rclpy.action.server import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from rclpy.node import Node
+from slam_toolbox.srv import SerializePoseGraph
 from std_msgs.msg import Bool, Int32
 from std_srvs.srv import Trigger
 from arlab_knowledge_interfaces.msg import Result
@@ -60,10 +61,12 @@ class NavErr:
     BAD_COMMAND = -10
     PROCESS_START_FAILED = -20
     PROCESS_STOP_FAILED = -21
+    SLAM_MODE_CONFLICT = -22
     MAP_SAVE_FAILED = -30
     DB_SERVICE_UNAVAILABLE = -31
     DB_SAVE_FAILED = -32
     DB_SERVICE_FAILED = -33
+    POSEGRAPH_SAVE_FAILED = -34
     ANNOTATE_SERVER_UNAVAILABLE = -40
     NAV2_SERVER_UNAVAILABLE = -50
     NAV2_GOAL_REJECTED = -51
@@ -91,8 +94,16 @@ class NavigationOrchestrator(Node):
         self.declare_parameter("map_topic", "/map")
         self.declare_parameter("database_service", "/arlab/knowledge/add_map")
         self.declare_parameter("database_timeout", 10.0)
+        # SLAM Toolbox posegraph (.posegraph + .data), needed to localize on the map later
+        self.declare_parameter("save_posegraph", True)
+        self.declare_parameter("serialize_service", "/slam_toolbox/serialize_map")
+        self.declare_parameter("serialize_timeout", 10.0)
         self.declare_parameter("slam_launch_file", "slam_async.launch.py")
         self.declare_parameter("slam_params_file", "slam_params.yaml")
+        # SLAM Toolbox localization on a saved posegraph, uses slam_params_file as well
+        self.declare_parameter("localization_launch_file", "slam_localization.launch.py")
+        self.declare_parameter("localization_map", "")  # posegraph path without extension, empty uses map_path
+        self.declare_parameter("localization_start_pose", [0.0, 0.0, 0.0])  # x, y, yaw of the robot in the map frame
         self.declare_parameter("nav_launch_file", "nav2.launch.py")
         self.declare_parameter("nav_params_file", "nav2_params.yaml")
 
@@ -128,8 +139,17 @@ class NavigationOrchestrator(Node):
         self.map_topic = str(self.get_parameter("map_topic").value)
         self.database_service = str(self.get_parameter("database_service").value)
         self.database_timeout = float(self.get_parameter("database_timeout").value)
+        self.save_posegraph = bool(self.get_parameter("save_posegraph").value)
+        self.serialize_service = str(self.get_parameter("serialize_service").value)
+        self.serialize_timeout = float(self.get_parameter("serialize_timeout").value)
         self.slam_launch_file = str(self.get_parameter("slam_launch_file").value)
         self.slam_params_file = self._resolve_params_file(str(self.get_parameter("slam_params_file").value))
+        self.localization_launch_file = str(self.get_parameter("localization_launch_file").value)
+        self.localization_map = str(self.get_parameter("localization_map").value) or self.map_path
+        self.localization_start_pose = [float(v) for v in self.get_parameter("localization_start_pose").value]
+        if len(self.localization_start_pose) != 3:
+            raise ValueError(f"localization_start_pose must be [x, y, yaw], got {self.localization_start_pose}")
+        self.get_logger().info(f"Localization posegraph: {self.localization_map}, start pose: {self.localization_start_pose}")
         self.nav_launch_file = str(self.get_parameter("nav_launch_file").value)
         self.nav_params_file = self._resolve_params_file(str(self.get_parameter("nav_params_file").value))
         self.use_sim_time = bool(self.get_parameter("use_sim_time").value)
@@ -139,6 +159,8 @@ class NavigationOrchestrator(Node):
         # Popen handles of the launched subprocesses, None when not running
         self.slam_process: Optional[subprocess.Popen] = None
         self.nav_process: Optional[subprocess.Popen] = None
+        # "mapping" or "localization" while slam_process runs, both share the slam_toolbox node
+        self.slam_mode: Optional[str] = None
         # guards the handles, the monitor callbacks run in parallel to execute_callback
         self._process_lock = threading.Lock()
         # monotonic start times for the stack grace period
@@ -173,6 +195,11 @@ class NavigationOrchestrator(Node):
         if self.save_to_database:
             self.database_client = self.create_client(AddMap, self.database_service, callback_group=self.service_group)
             self.get_logger().info(f"Database client created: {self.database_service}")
+
+        # SLAM Toolbox serialize client, only created if the posegraph is saved with the map
+        self.serialize_client = None
+        if self.save_posegraph:
+            self.serialize_client = self.create_client(SerializePoseGraph, self.serialize_service, callback_group=self.service_group)
 
         # main interface, one goal per command, see execute_callback
         self._action_server = ActionServer(
@@ -268,9 +295,10 @@ class NavigationOrchestrator(Node):
 
         Commands:
           - mapping: start/stop SLAM Toolbox
+          - localization: start/stop SLAM Toolbox localization on the saved posegraph
           - nav: start/stop Nav2
           - auto_annotate: start/stop CV snapshot triggering
-          - map_save: save the map to file and optionally the knowledge base, enable is ignored
+          - map_save: save the map to file, optionally the SLAM Toolbox posegraph and the knowledge base, enable is ignored
           - stop_all: stop everything above, enable is ignored
 
         Publishes status feedback during execution. The goal always ends as
@@ -299,6 +327,8 @@ class NavigationOrchestrator(Node):
         try:
             if cmd == "mapping":
                 err, msg = self.set_mapping(enable, publish_status)
+            elif cmd == "localization":
+                err, msg = self.set_localization(enable, publish_status)
             elif cmd == "nav":
                 err, msg = self.set_nav(enable, publish_status)
             elif cmd == "auto_annotate":
@@ -410,6 +440,7 @@ class NavigationOrchestrator(Node):
                 self._slam_check_pending = False
                 name, code = "SLAM Toolbox", SafetyState.MOVEMENT_SLAM_FAILED
                 self.slam_process, _, _ = self._stop_process(self.slam_process, name)
+                self.slam_mode = None
 
         self.get_logger().error(f"{name} failure: {reason}")
         self.safety_error_pub.publish(Int32(data=code))
@@ -565,22 +596,68 @@ class NavigationOrchestrator(Node):
                 - int: Error code (NavErr.OK on success)
                 - str: Status or error message
         """
+        cmd = self._stack_launch_cmd(self.slam_launch_file, "slam_params_file", self.slam_params_file)
+        return self._set_slam("mapping", cmd, enable, publish_status)
+
+    def set_localization(self, enable: bool, publish_status) -> Tuple[int, str]:
+        """
+        Start or stop SLAM Toolbox localization via `localization_launch_file` with `slam_params_file`.
+
+        Loads the posegraph `localization_map` saved by map_save and starts at
+        `localization_start_pose`.
+
+        Args:
+            enable (bool): True to start SLAM Toolbox localization, False to stop it.
+            publish_status (Callable[[str], None]): Callback to publish feedback.
+
+        Returns:
+            Tuple:
+                - int: Error code (NavErr.OK on success)
+                - str: Status or error message
+        """
+        cmd = self._stack_launch_cmd(self.localization_launch_file, "slam_params_file", self.slam_params_file)
+        cmd.append(f"map_file_name:={self.localization_map}")
+        cmd.append("map_start_pose:=" + ",".join(str(v) for v in self.localization_start_pose))
+        return self._set_slam("localization", cmd, enable, publish_status)
+
+    def _set_slam(self, mode: str, cmd_list: list, enable: bool, publish_status) -> Tuple[int, str]:
+        """
+        Start or stop SLAM Toolbox in `mode`.
+
+        Mapping and localization both run the slam_toolbox node, so only one of
+        them can run at a time. Starting or stopping the other mode is rejected
+        while one is running.
+
+        Args:
+            mode (str): "mapping" or "localization".
+            cmd_list (list[str]): Launch command for `mode`, see `_stack_launch_cmd`.
+            enable (bool): True to start SLAM Toolbox, False to stop it.
+            publish_status (Callable[[str], None]): Callback to publish feedback.
+
+        Returns:
+            Tuple:
+                - int: Error code (NavErr.OK on success)
+                - str: Status or error message
+        """
         with self._process_lock:
+            running = self.slam_process is not None and self.slam_process.poll() is None
+            if running and self.slam_mode != mode:
+                return NavErr.SLAM_MODE_CONFLICT, f"SLAM Toolbox is running in {self.slam_mode} mode, stop it first"
             # on every handle change: a request to the previous process may never be answered
             if enable:
-                if self.slam_process is None or self.slam_process.poll() is not None:
-                    publish_status("Starting mapping (SLAM Toolbox)")
-                    self._slam_check_pending = False
-                    self._slam_started_at = time.monotonic()
-                    self.slam_process, err, msg = self._start_process(
-                        self._stack_launch_cmd(self.slam_launch_file, "slam_params_file", self.slam_params_file),
-                        "SLAM Toolbox",
-                    )
-                    return err, msg
-                return NavErr.OK, "SLAM already running"
-            publish_status("Stopping mapping (SLAM Toolbox)")
+                if running:
+                    return NavErr.OK, f"SLAM already running in {mode} mode"
+                publish_status(f"Starting {mode} (SLAM Toolbox)")
+                self._slam_check_pending = False
+                self._slam_started_at = time.monotonic()
+                self.slam_process, err, msg = self._start_process(cmd_list, "SLAM Toolbox")
+                self.slam_mode = mode if self.slam_process is not None else None
+                return err, msg
+            publish_status(f"Stopping {mode} (SLAM Toolbox)")
             self._slam_check_pending = False
             self.slam_process, err, msg = self._stop_process(self.slam_process, "SLAM Toolbox")
+            if self.slam_process is None:
+                self.slam_mode = None
             return err, msg
 
     def set_nav(self, enable: bool, publish_status) -> Tuple[int, str]:
@@ -1002,6 +1079,8 @@ class NavigationOrchestrator(Node):
             self._nav2_check_pending = False
             self.slam_process, _, _ = self._stop_process(self.slam_process, "SLAM Toolbox")
             self.nav_process, _, _ = self._stop_process(self.nav_process, "Nav2")
+            if self.slam_process is None:
+                self.slam_mode = None
 
     # map saving
     def save_map(self, publish_status) -> Tuple[int, str]:
@@ -1009,8 +1088,11 @@ class NavigationOrchestrator(Node):
         Save the current map.
 
         Saves the map to a file using nav2_map_server's map_saver_cli.
-        Optionally saves the map to the knowledge base.
-        Needs SLAM or a map server publishing /map.
+        Optionally saves the SLAM Toolbox posegraph next to it (same path,
+        needed for localization on this map) and the map to the knowledge base.
+        Needs SLAM or a map server publishing /map, the posegraph needs SLAM Toolbox.
+        Rejected during localization, since the localization map contains
+        temporary scans and would overwrite the saved map.
 
         Args:
             publish_status (Callable[[str], None]): Callback to publish feedback.
@@ -1020,10 +1102,27 @@ class NavigationOrchestrator(Node):
                 - int: Error code (NavErr.OK on success)
                 - str: Status or error message
         """
+        slam_running = self.slam_process is not None and self.slam_process.poll() is None
+        if slam_running and self.slam_mode == "localization":
+            return NavErr.MAP_SAVE_FAILED, "map_save is not allowed during localization"
+
+        # one path for all files, so image and posegraph of the same map share a name
+        map_path = self.map_path
+        if self.use_timestamp:
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            map_path = f"{self.map_path}_{timestamp}"
+
         publish_status("Saving map to file")
-        err, msg = self._save_map_to_file()
+        err, msg = self._save_map_to_file(map_path)
         if err != NavErr.OK:
             return err, msg
+
+        if self.save_posegraph:
+            publish_status("Saving SLAM Toolbox posegraph")
+            err, posegraph_msg = self._save_posegraph(map_path)
+            if err != NavErr.OK:
+                return err, posegraph_msg
+            msg = f"{msg}; {posegraph_msg}"
 
         if self.save_to_database:
             publish_status("Saving map to database")
@@ -1031,12 +1130,14 @@ class NavigationOrchestrator(Node):
 
         return NavErr.OK, msg
 
-    def _save_map_to_file(self) -> Tuple[int, str]:
+    def _save_map_to_file(self, map_path: str) -> Tuple[int, str]:
         """
         Save the current map to a file.
 
         Uses nav2_map_server's map_saver_cli to write a YAML + image file.
-        Optionally appends a timestamp to the map name.
+
+        Args:
+            map_path (str): Path without extension.
 
         Returns:
             Tuple:
@@ -1044,11 +1145,6 @@ class NavigationOrchestrator(Node):
                 - str: Status or error message
         """
         try:
-            map_path = self.map_path
-            if self.use_timestamp:
-                timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                map_path = f"{self.map_path}_{timestamp}"
-
             cmd = ["ros2", "run", "nav2_map_server", "map_saver_cli", "-f", map_path]
             env = os.environ.copy()
             workspace_setup = "/workspace/install/setup.bash"
@@ -1062,6 +1158,50 @@ class NavigationOrchestrator(Node):
 
         except Exception as e:
             return NavErr.MAP_SAVE_FAILED, f"Exception saving map: {e}"
+
+    def _save_posegraph(self, map_path: str) -> Tuple[int, str]:
+        """
+        Save the SLAM Toolbox posegraph to file.
+
+        Calls SLAM Toolbox's serialize_map service, which writes
+        `<map_path>.posegraph` and `<map_path>.data`. SLAM Toolbox loads these
+        in localization mode. Blocks up to serialize_timeout.
+
+        Args:
+            map_path (str): Absolute path without extension, SLAM Toolbox resolves relative paths from its own working directory.
+
+        Returns:
+            Tuple:
+                - int: Error code (NavErr.OK on success)
+                - str: Status or error message
+        """
+        if self.serialize_client is None:
+            return NavErr.POSEGRAPH_SAVE_FAILED, "Serialize client not initialized"
+
+        if self.slam_process is None or self.slam_process.poll() is not None:
+            return NavErr.POSEGRAPH_SAVE_FAILED, "SLAM Toolbox not running, start mapping before saving the posegraph"
+
+        if not self.serialize_client.wait_for_service(timeout_sec=self.serialize_timeout):
+            return NavErr.POSEGRAPH_SAVE_FAILED, f"Service {self.serialize_service} not available"
+
+        future = self.serialize_client.call_async(SerializePoseGraph.Request(filename=map_path))
+
+        # the executor already spins this node, so wait on an event instead of spin_until_future_complete
+        done = threading.Event()
+        future.add_done_callback(lambda _: done.set())
+
+        if not done.wait(timeout=self.serialize_timeout):
+            return NavErr.POSEGRAPH_SAVE_FAILED, "Timeout waiting for posegraph serialization"
+
+        try:
+            resp = future.result()
+        except Exception as e:
+            return NavErr.POSEGRAPH_SAVE_FAILED, f"Posegraph serialization failed: {e}"
+
+        if resp.result != SerializePoseGraph.Response.RESULT_SUCCESS:
+            return NavErr.POSEGRAPH_SAVE_FAILED, f"Posegraph serialization failed with result {resp.result}"
+
+        return NavErr.OK, f"Posegraph saved to file: {map_path}.posegraph"
 
     def _save_map_to_database(self) -> Tuple[int, str]:
         """

@@ -22,7 +22,7 @@ context of the `Zirbi` robot.
 ### Launch (`launch/ur_rsp.launch.py`)
 
 - The default value for `description_file` has been changed to load
-  `manipulator.urdf.xacro` from the `manipulator_description` package instead of
+  `manipulator_mobile.urdf.xacro` from the `manipulator_description` package instead of
   `ur.urdf.xacro` from `ur_description`. This ensures the full Zirbi robot description
   (including the Mia Hand and RealSense mount) is published.
 

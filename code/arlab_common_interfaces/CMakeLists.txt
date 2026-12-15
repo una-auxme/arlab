@@ -18,6 +18,10 @@ if(BUILD_TESTING)
   # a copyright and license is added to all source files
   set(ament_cmake_cpplint_FOUND TRUE)
   ament_lint_auto_find_test_dependencies()
+
+  # Uniqueness and range checks of the safety chain IDs (SafetyModule, SafetyNode, SafetyState)
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(test_safety_ids test/test_safety_ids.py)
 endif()
 
 # Include any interface dependencies here:

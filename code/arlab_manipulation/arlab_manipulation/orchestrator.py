@@ -396,9 +396,9 @@ class orchestrator(Node):
                         self.gripping_point_pos.y += 18.96
                         self.gripping_point_pos.z += 130.57
                     case "lateral":
-                        self.gripping_point_pos.x += 0.00
-                        self.gripping_point_pos.y += 0.00
-                        self.gripping_point_pos.z += 0.00
+                        self.gripping_point_pos.x += 74.94
+                        self.gripping_point_pos.y += 30.24
+                        self.gripping_point_pos.z += 141.97
                     case "spherical":  # Grip type not yet set
                         self.gripping_point_pos.x += 0.00
                         self.gripping_point_pos.y += 0.00

@@ -9,7 +9,9 @@ install(
 )
 
 install(
-  PROGRAMS scripts/depth_clip_relay.py
+  PROGRAMS
+    scripts/depth_clip_relay.py
+    scripts/hand_joint_state_publisher.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

@@ -20,6 +20,8 @@
   <exec_depend>ros_gz_sim</exec_depend>
   <exec_depend>small_house</exec_depend>
   <exec_depend>arlab_movement</exec_depend>
+  <exec_depend>arlab_calibration</exec_depend>
+  <exec_depend>mia_hand_driver</exec_depend>
   <exec_depend>rviz2</exec_depend>
   <exec_depend>ur_controllers</exec_depend>
   <exec_depend>ur_description</exec_depend>

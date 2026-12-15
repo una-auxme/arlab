@@ -6,6 +6,13 @@ Maintainer: Leonie Schmidt <leonie1.schmidt@uni-a.de>
 Starts the low-level hardware drivers for the real robot:
     - UR arm driver  (manipulator_robot_driver/ur_control.launch.py)
     - Mia Hand driver (mia_hand_driver/mia_hand_driver_launch.py)
+    - Mia Hand joint state publisher (manipulator_ur_moveit_config/hand_joint_state_publisher.py),
+      which turns the driver's joint data into /joint_states so the finger TFs exist
+    - Gripper camera calibration TF tool0 -> camera_gripper_link
+      (arlab_calibration/gripper_camera_pose.launch.py)
+    - Optional: starts the loaded robot program (External Control) via the dashboard
+      client once the arm controller is up (argument start_program, default true;
+      only works with the pendant in remote control mode)
 
 Use this launch file if you only need joint-level control without MoveIt.
 For the full stack including MoveIt use manipulator.full.robot.launch.py.
@@ -14,14 +21,18 @@ For the full stack including MoveIt use manipulator.full.robot.launch.py.
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
+    ExecuteProcess,
     IncludeLaunchDescription,
     OpaqueFunction,
 )
+from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import (
     LaunchConfiguration,
     PathJoinSubstitution,
+    PythonExpression,
 )
+from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
 
@@ -44,6 +55,7 @@ def launch_setup(context, *args, **kwargs):
     initial_joint_controller = LaunchConfiguration("initial_joint_controller")
     activate_joint_controller = LaunchConfiguration("activate_joint_controller")
     serial_port_arg = LaunchConfiguration("serial_port_arg")
+    start_program = LaunchConfiguration("start_program")
 
     # Launch the UR arm driver with ros2_control and the joint trajectory controller.
     manipulator_driver_launch = IncludeLaunchDescription(
@@ -83,9 +95,53 @@ def launch_setup(context, *args, **kwargs):
         }.items(),
     )
 
+    # mia_hand_driver publishes no sensor_msgs/JointState. This node converts its joint data
+    # stream into /joint_states, so robot_state_publisher can publish the finger TFs.
+    hand_joint_state_publisher = Node(
+        package="manipulator_ur_moveit_config",
+        executable="hand_joint_state_publisher.py",
+        name="hand_joint_state_publisher",
+        output="screen",
+    )
+
+    # Hand-eye calibration of the gripper camera: tool0 -> camera_gripper_link. Without it the
+    # depth data cannot be placed in the world frame and no voxel map is built.
+    gripper_camera_calibration_launch = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            PathJoinSubstitution(
+                [
+                    FindPackageShare("arlab_calibration"),
+                    "launch",
+                    "gripper_camera_pose.launch.py",
+                ]
+            )
+        ),
+    )
+
+    # Start the loaded robot program (External Control) once the arm controller is active, so
+    # the driver's reverse interface is already listening. Only works in remote control mode;
+    # in local mode the call fails harmlessly and the program has to be started on the pendant.
+    start_robot_program = ExecuteProcess(
+        condition=IfCondition(
+            PythonExpression(["'", start_program, "' == 'true' and '", use_mock_hardware, "' == 'false'"])
+        ),
+        name="start_robot_program",
+        cmd=[
+            "bash",
+            "-c",
+            "until ros2 control list_controllers 2>/dev/null | grep -q "
+            "'scaled_joint_trajectory_controller.*active'; do sleep 1; done; "
+            "ros2 service call /dashboard_client/play std_srvs/srv/Trigger '{}'",
+        ],
+        output="screen",
+    )
+
     return [
         manipulator_driver_launch,
         mia_hand_driver_launch,
+        hand_joint_state_publisher,
+        gripper_camera_calibration_launch,
+        start_robot_program,
     ]
 
 
@@ -176,6 +232,14 @@ def generate_launch_description():
             "serial_port_arg",
             default_value="/dev/ttyUSB0",
             description="Mia Hand serial port device.",
+        )
+    )
+    declared_arguments.append(
+        DeclareLaunchArgument(
+            "start_program",
+            default_value="true",
+            description="Start the loaded robot program via /dashboard_client/play once the arm "
+            "controller is active (pendant must be in remote control mode).",
         )
     )
 

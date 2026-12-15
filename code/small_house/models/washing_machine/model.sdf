@@ -1,0 +1,177 @@
+<?xml version='1.0' encoding='utf-8'?>
+<sdf version="1.9">
+  <model name="washing_machine">
+    <static>true</static>
+    <link name="body">
+      <collision name="cabinet_collision">
+        <pose>-0.02 0 0.425 0 0 0</pose>
+        <geometry>
+          <box>
+            <size>0.64 0.60 0.85</size>
+          </box>
+        </geometry>
+      </collision>
+      <visual name="cabinet">
+        <pose>0 0 0.425 0 0 0</pose>
+        <geometry>
+          <box>
+            <size>0.60 0.60 0.85</size>
+          </box>
+        </geometry>
+        <material>
+          <ambient>0.86 0.87 0.89 1</ambient>
+          <diffuse>0.86 0.87 0.89 1</diffuse>
+        </material>
+      </visual>
+      <visual name="control_panel">
+        <pose>-0.305 0 0.757 0 0 0</pose>
+        <geometry>
+          <box>
+            <size>0.014 0.575 0.135</size>
+          </box>
+        </geometry>
+        <material>
+          <ambient>0.93 0.94 0.95 1</ambient>
+          <diffuse>0.93 0.94 0.95 1</diffuse>
+        </material>
+      </visual>
+      <visual name="detergent_drawer">
+        <pose>-0.316 0.18 0.76 0 0 0</pose>
+        <geometry>
+          <box>
+            <size>0.010 0.15 0.077</size>
+          </box>
+        </geometry>
+        <material>
+          <ambient>0.75 0.77 0.79 1</ambient>
+          <diffuse>0.75 0.77 0.79 1</diffuse>
+        </material>
+      </visual>
+      <visual name="drawer_handle">
+        <pose>-0.323 0.18 0.743 0 0 0</pose>
+        <geometry>
+          <box>
+            <size>0.006 0.12 0.012</size>
+          </box>
+        </geometry>
+        <material>
+          <ambient>0.28 0.29 0.31 1</ambient>
+          <diffuse>0.28 0.29 0.31 1</diffuse>
+        </material>
+      </visual>
+      <visual name="display">
+        <pose>-0.316 -0.16 0.775 0 0 0</pose>
+        <geometry>
+          <box>
+            <size>0.010 0.15 0.048</size>
+          </box>
+        </geometry>
+        <material>
+          <ambient>0.07 0.10 0.12 1</ambient>
+          <diffuse>0.07 0.10 0.12 1</diffuse>
+        </material>
+      </visual>
+      <visual name="display_indicator">
+        <pose>-0.323 -0.16 0.775 0 0 0</pose>
+        <geometry>
+          <box>
+            <size>0.004 0.09 0.009</size>
+          </box>
+        </geometry>
+        <material>
+          <ambient>0.24 0.7 0.76 1</ambient>
+          <diffuse>0.24 0.7 0.76 1</diffuse>
+        </material>
+      </visual>
+      <visual name="dial">
+        <pose>-0.322 0 0.76 0 1.57079632679 0</pose>
+        <geometry>
+          <cylinder>
+            <radius>0.046</radius>
+            <length>0.023</length>
+          </cylinder>
+        </geometry>
+        <material>
+          <ambient>0.30 0.32 0.34 1</ambient>
+          <diffuse>0.30 0.32 0.34 1</diffuse>
+        </material>
+      </visual>
+      <visual name="door_outer">
+        <pose>-0.313 0 0.425 0 1.57079632679 0</pose>
+        <geometry>
+          <cylinder>
+            <radius>0.23</radius>
+            <length>0.025</length>
+          </cylinder>
+        </geometry>
+        <material>
+          <ambient>0.24 0.25 0.27 1</ambient>
+          <diffuse>0.24 0.25 0.27 1</diffuse>
+        </material>
+      </visual>
+      <visual name="door_rim">
+        <pose>-0.329 0 0.425 0 1.57079632679 0</pose>
+        <geometry>
+          <cylinder>
+            <radius>0.211</radius>
+            <length>0.015</length>
+          </cylinder>
+        </geometry>
+        <material>
+          <ambient>0.72 0.74 0.77 1</ambient>
+          <diffuse>0.72 0.74 0.77 1</diffuse>
+        </material>
+      </visual>
+      <visual name="door_window">
+        <pose>-0.339 0 0.425 0 1.57079632679 0</pose>
+        <geometry>
+          <cylinder>
+            <radius>0.181</radius>
+            <length>0.01</length>
+          </cylinder>
+        </geometry>
+        <material>
+          <ambient>0.10 0.17 0.22 1</ambient>
+          <diffuse>0.10 0.17 0.22 1</diffuse>
+        </material>
+      </visual>
+      <visual name="door_inner">
+        <pose>-0.345 0 0.425 0 1.57079632679 0</pose>
+        <geometry>
+          <cylinder>
+            <radius>0.15</radius>
+            <length>0.006</length>
+          </cylinder>
+        </geometry>
+        <material>
+          <ambient>0.22 0.30 0.35 1</ambient>
+          <diffuse>0.22 0.30 0.35 1</diffuse>
+        </material>
+      </visual>
+      <visual name="door_handle">
+        <pose>-0.342 -0.202 0.425 0 0 0</pose>
+        <geometry>
+          <box>
+            <size>0.020 0.036 0.091</size>
+          </box>
+        </geometry>
+        <material>
+          <ambient>0.84 0.85 0.87 1</ambient>
+          <diffuse>0.84 0.85 0.87 1</diffuse>
+        </material>
+      </visual>
+      <visual name="service_panel">
+        <pose>-0.307 -0.19 0.08 0 0 0</pose>
+        <geometry>
+          <box>
+            <size>0.008 0.12 0.10</size>
+          </box>
+        </geometry>
+        <material>
+          <ambient>0.73 0.75 0.77 1</ambient>
+          <diffuse>0.73 0.75 0.77 1</diffuse>
+        </material>
+      </visual>
+    </link>
+  </model>
+</sdf>

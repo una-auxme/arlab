@@ -156,6 +156,13 @@
         <static> true </static>
 	</model>
 
+    <include>
+        <uri>model://washing_machine</uri>
+        <name>washing_machine</name>
+        <pose>6.7 -2.0 0.0 0 0 0</pose>
+        <static>true</static>
+    </include>
+
 	<model name='KitchenTable_01_001'>
         <include>
             <uri>model://aws_robomaker_residential_KitchenTable_01</uri>

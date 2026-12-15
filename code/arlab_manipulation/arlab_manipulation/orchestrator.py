@@ -21,7 +21,7 @@ import rclpy.executors
 import tf2_ros
 from arlab_common_interfaces.action import ManipulationAction, OrchestratorAction
 from arlab_common_interfaces.srv import GrippingParameter, GetObjectDropped
-from arlab_common_interfaces.msg import ManipulationResponse, ManipulationCommand
+from arlab_common_interfaces.msg import ManipulationResponse, ManipulationCommand, SafetyNode
 from arlab_knowledge_interfaces.srv import GetEntity, GetShape
 from geometry_msgs.msg import Point, Pose, Quaternion
 from moveit_msgs.msg import PlanningScene
@@ -31,7 +31,7 @@ from rclpy.action.client import ActionClient
 from rclpy.action.server import ActionServer, GoalResponse
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.node import Node
-from std_msgs.msg import Float64, String, Bool
+from std_msgs.msg import Float64, String, Bool, Int32
 
 from .utils.octomap_utils import find_placing_area
 from .utils.transform_utils import (
@@ -94,6 +94,17 @@ class orchestrator(Node):
             "/manipulation/action",
             execute_callback=self.execute_callback,
             goal_callback=self.goal_callback,
+        )
+
+        # Safety relevant declaration
+        self.declare_parameter("heartbeat_period", 0.05)
+        self.declare_parameter("local_heartbeat_topic", "/arlab/manipulation/heartbeat")
+        self.heartbeat_group = MutuallyExclusiveCallbackGroup()
+        self.heartbeat_pub = self.create_publisher(Int32, self.get_parameter("local_heartbeat_topic").value, 10)
+        self.create_timer(
+            self.get_parameter("heartbeat_period").value,
+            lambda: self.heartbeat_pub.publish(Int32(data=SafetyNode.MANIPULATION_ORCHESTRATOR)),
+            callback_group=self.heartbeat_group,
         )
 
         # Threading event used to block execute_callback until async chain ends

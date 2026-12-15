@@ -42,10 +42,19 @@ def generate_launch_description():
     # C++ subscriber node for orchestrator data (for MoveIt or robot control)
     Manipulation_CPP = Node(package="arlab_manipulation_cpp", executable="Manipulation_CPP")
 
+   local_safety_node = Node(
+        package="arlab_computer_vision",
+        executable="manipulation_local_safety",
+        parameters=[
+            {"local_heartbeat_topic": "/arlab/manipulation/heartbeat"},
+        ],
+    )
+
     # Add nodes to the launch description
     ld.add_action(GetParameter)
     ld.add_action(ForceMonitor)
     ld.add_action(Orchestrator)
     ld.add_action(Manipulation_CPP)
+    ld.add_action(local_safety_node)
 
     return ld

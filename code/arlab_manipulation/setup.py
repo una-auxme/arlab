@@ -6,6 +6,7 @@ console scripts for ROS2 execution.
 
 Maintainer:
     Sofia Öttl <sofia.oettl@uni-a.de>
+    Marc Stumpp <marc.stumpp@uni-a.de>
 """
 
 from glob import glob
@@ -38,6 +39,7 @@ setup(
             "orchestrator = arlab_manipulation.orchestrator:main",
             "gripping_parameter = arlab_manipulation.services.gripping_parameter:main",
             "force_monitor = arlab_manipulation.force_monitor:main",
+            "manipulation_local_safety = arlab_manipulation.manipulation_local_safety:main",
         ],
     },
 )

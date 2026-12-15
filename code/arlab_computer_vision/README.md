@@ -124,10 +124,23 @@ Depending on parameters, the node can publish:
   - Frames are scaled to this square size before inference; `0` keeps the original
     resolution. Lower values are faster and use less memory, at the cost of
     detection quality on small objects.
+- `use_clustering` (bool, default: `true`)
+  - Keep only the largest DBSCAN cluster of each detection's points, which
+    removes background points caught by the mask
+  - If DBSCAN finds no cluster (small or distant objects with sparse points),
+    the unclustered points are kept, so the detection is not dropped
+- `cluster_eps` (double, default: `0.01`)
+  - DBSCAN neighborhood radius in meters at `cluster_eps_reference_depth`
+- `cluster_min_samples` (int, default: `10`)
+  - Points needed within `cluster_eps` for a point to start a cluster
+- `cluster_eps_reference_depth` (double, default: `0.5`)
+  - Camera distance in meters at which `cluster_eps` applies; beyond it eps
+    grows with the detection's median depth (e.g. 3 cm at 1.5 m). `0` disables
+    the scaling
+- All clustering parameters are read per detection and can be changed at runtime
+  with `ros2 param set /ObjectDetection <name> <value>`
 
-Remaining parameters, rarely changed: `log_level` (string, `INFO`),
-`use_clustering` (bool, `true` keeps only the largest DBSCAN cluster per
-detection), and
+Remaining parameters, rarely changed: `log_level` (string, `INFO`), and
 `clear_db_on_no_detection` (bool, `true`: clears the KB when within a frame
 nothing was detected ).
 

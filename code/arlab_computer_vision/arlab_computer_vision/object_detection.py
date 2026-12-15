@@ -387,6 +387,15 @@ class ObjectDetection(Node):
             use_clustering (bool): Reduce each detection's points to its largest
                 DBSCAN cluster. Read per detection, so it takes effect at
                 runtime.
+            cluster_eps (float): DBSCAN neighborhood radius in meters at
+                `cluster_eps_reference_depth`. Read per detection.
+            cluster_min_samples (int): Minimum number of points within
+                `cluster_eps` for a point to count as a cluster core. Read per
+                detection.
+            cluster_eps_reference_depth (float): Camera distance in meters at
+                which `cluster_eps` applies. Beyond it, eps grows linearly with
+                the detection's median depth, since depth points spread further
+                apart with distance. 0 disables the scaling. Read per detection.
             delete_old_entities (bool): In continuous mode, delete the
                 previously stored pickables after each frame. In snapshot mode
                 the action goal decides instead.
@@ -421,6 +430,9 @@ class ObjectDetection(Node):
         self.declare_parameter("use_depth", True)
         self.declare_parameter("sync_tolerance", 0.5)
         self.declare_parameter("use_clustering", True)
+        self.declare_parameter("cluster_eps", 0.01)
+        self.declare_parameter("cluster_min_samples", 10)
+        self.declare_parameter("cluster_eps_reference_depth", 0.5)
         self.declare_parameter("delete_old_entities", True)
         self.declare_parameter("clear_db_on_no_detection", True)
         self.declare_parameter("max_image_width", 640)
@@ -768,6 +780,7 @@ class ObjectDetection(Node):
         pointcloud_msg = self._create_pointcloud(depth_msg) if self.use_depth else None
         structured_points = None
         camera_points_idxs = None
+        point_depths = None  # per-point distance along the color camera's z axis
         points_header = None
 
         if pointcloud_msg is not None and self.use_depth and self._color_intr is not None:
@@ -821,6 +834,7 @@ class ObjectDetection(Node):
             visible = (camera_points[2] > 0) & (uv[0] >= 0) & (uv[0] < original_width) & (uv[1] >= 0) & (uv[1] < original_height)
             camera_points_idxs = uv[[1, 0]][:, visible].astype(np.int32)  # (row, col)
             structured_points = structured_points[visible]
+            point_depths = np_points[2][visible]
 
             # (c) Colorize: sample the color image at each point's pixel and pack it
             # into a float32 "rgb" field (PCL convention), so RViz can render it.
@@ -881,17 +895,16 @@ class ObjectDetection(Node):
 
             masks = self._extract_masks(result, original_height, original_width, mask_hand=mask_hand)
 
-            if structured_points is not None and masks is not None and camera_points_idxs is not None:
+            if structured_points is not None and masks is not None and camera_points_idxs is not None and point_depths is not None:
                 for i, mask in enumerate(masks):
                     # Look up each point's pixel in the mask, giving one flag
                     # per point in structured_points order.
-                    point_mask = mask[camera_points_idxs[0], camera_points_idxs[1]]
-                    entity_points = structured_points[point_mask > 0.5]
+                    point_mask = mask[camera_points_idxs[0], camera_points_idxs[1]] > 0.5
+                    entity_points = structured_points[point_mask]
 
                     if self.get_parameter("use_clustering").get_parameter_value().bool_value:
-                        entity_points = self.cluster_entity_points(entity_points)
+                        entity_points = self.cluster_entity_points(entity_points, point_depths[point_mask])
 
-                    # entity_points = np.atleast_1d(entity_points)
                     if entity_points.size == 0:
                         continue
 
@@ -933,7 +946,7 @@ class ObjectDetection(Node):
 
         return len(all_entities) > 0
 
-    def cluster_entity_points(self, entity_points):
+    def cluster_entity_points(self, entity_points: NDArray, depths: NDArray | None = None) -> NDArray:
         """Reduce a detection's points to its largest spatially connected cluster.
 
         A segmentation mask is rarely pixel-perfect, so points from the
@@ -941,35 +954,52 @@ class ObjectDetection(Node):
         are spatially separated from the object and would otherwise drag the
         entity's centroid away from it.
 
+        The DBSCAN settings come from the `cluster_eps`, `cluster_min_samples`
+        and `cluster_eps_reference_depth` parameters, read on every call. Depth
+        points spread further apart with distance, so beyond the reference
+        depth eps grows in proportion to the detection's median depth.
+
+        If DBSCAN finds no cluster (typical for small or distant objects with
+        few, sparse points), the unclustered points are returned so the
+        detection is not lost; it just skips the background filtering.
+
         Args:
-            entity_points: Structured point array with "x", "y" and "z" fields.
+            entity_points: Structured point array with "x", "y" and "z" fields
+                in meters.
+            depths: Optional per-point distance from the camera in meters,
+                aligned with `entity_points`. Used to scale eps; without it eps
+                is not scaled.
 
         Returns:
-            The subset of points forming the largest cluster, or an empty list
-            if the input was empty or DBSCAN classified everything as noise.
+            The points of the largest cluster, or `entity_points` unchanged if
+            it was empty or no cluster was found.
         """
         if len(entity_points) == 0:
-            return []
-        # 1. Preparing data for sklearn dbscan
-        xyz = np.stack([entity_points["x"], entity_points["y"], entity_points["z"]], axis=1)
-
-        # 2. Execute DBSCAN clustering
-        # eps = neighborhood radius; min_samples = minimum cluster density.
-        #
-        # Assumption: point cloud coordinates are in meters (eps=0.01 => 1 cm).
-        # Tune these parameters if the point cloud scale changes.
-        db = DBSCAN(eps=0.01, min_samples=10).fit(xyz)
-        labels = db.labels_
-
-        # 3. Determine biggest cluster
-        unique_labels, counts = np.unique(labels[labels >= 0], return_counts=True)
-
-        if len(unique_labels) > 0:
-            best_cluster = unique_labels[np.argmax(counts)]
-            entity_points = entity_points[labels == best_cluster]
             return entity_points
-        else:
-            return []
+
+        eps = self.get_parameter("cluster_eps").get_parameter_value().double_value
+        min_samples = self.get_parameter("cluster_min_samples").get_parameter_value().integer_value
+        reference_depth = self.get_parameter("cluster_eps_reference_depth").get_parameter_value().double_value
+
+        # Scale eps up for distant objects; never below the configured value.
+        if reference_depth > 0.0 and depths is not None and len(depths) > 0:
+            median_depth = float(np.median(depths))
+            eps *= max(1.0, median_depth / reference_depth)
+
+        xyz = np.stack([entity_points["x"], entity_points["y"], entity_points["z"]], axis=1)
+        labels = DBSCAN(eps=eps, min_samples=min_samples).fit(xyz).labels_
+
+        # Keep the biggest cluster; label -1 marks noise.
+        unique_labels, counts = np.unique(labels[labels >= 0], return_counts=True)
+        if len(unique_labels) == 0:
+            self.get_logger().debug(
+                f"DBSCAN found no cluster in {len(entity_points)} points (eps={eps:.3f} m, "
+                f"min_samples={min_samples}), keeping unclustered points"
+            )
+            return entity_points
+
+        best_cluster = unique_labels[np.argmax(counts)]
+        return entity_points[labels == best_cluster]
 
     def _kb_get_entities_for_deletion(self) -> List[int]:
         """Fetch the IDs of the pickables currently stored in the knowledge base.

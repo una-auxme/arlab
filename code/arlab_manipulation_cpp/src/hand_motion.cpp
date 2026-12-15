@@ -24,7 +24,7 @@ namespace
 {
 
   constexpr int kOpenClosurePercent = 10;
-  constexpr int kClosedClosurePercent = 80;
+  constexpr int kClosedClosurePercent = 90;
   constexpr int kDefaultSpeedPercent = 15;
   constexpr int kMinClosurePercent = 0;
   constexpr int kMaxClosurePercent = 100;

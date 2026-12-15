@@ -102,14 +102,22 @@ class orchestrator(Node):
         prefix = "/arlab/knowledge"
 
         # Knowledge base service clients
-        self.client_get_entity = self.create_client(GetEntity, f"{prefix}/get_entity", callback_group=self.service_group)
-        self.client_get_shape = self.create_client(GetShape, f"{prefix}/get_shape", callback_group=self.service_group)
+        self.client_get_entity = self.create_client(
+            GetEntity, f"{prefix}/get_entity", callback_group=self.service_group
+        )
+        self.client_get_shape = self.create_client(
+            GetShape, f"{prefix}/get_shape", callback_group=self.service_group
+        )
 
         # Gripping parameter service client
-        self.client_gripping_parameter = self.create_client(GrippingParameter, "GetGrippingParameter", callback_group=self.service_group)
+        self.client_gripping_parameter = self.create_client(
+            GrippingParameter, "GetGrippingParameter", callback_group=self.service_group
+        )
 
         # Octomap subscription (MoveIt planning scene)
-        self.subscription = self.create_subscription(PlanningScene, "/monitored_planning_scene", self.octomap_callback, 10)
+        self.subscription = self.create_subscription(
+            PlanningScene, "/monitored_planning_scene", self.octomap_callback, 10
+        )
 
         # TF2
         self.tf_buffer = tf2_ros.Buffer()
@@ -119,7 +127,9 @@ class orchestrator(Node):
         self.obj_placed_pub = self.create_publisher(Bool, "/object_placed", 10)
 
         # service client for dropped objects
-        self.dropped_client = self.create_client(GetObjectDropped, "/object_dropped", callback_group=self.service_group)
+        self.dropped_client = self.create_client(
+            GetObjectDropped, "/object_dropped", callback_group=self.service_group
+        )
 
         # Default state initialization
         self.entity_id = None
@@ -256,7 +266,11 @@ class orchestrator(Node):
         try:
             response = future.result()
             entity = response.data
-            self.get_logger().info((f"Entity info received: name={entity.pickable.object_name},\npose={entity.pose}"))
+            self.get_logger().info(
+                (
+                    f"Entity info received: name={entity.pickable.object_name},\npose={entity.pose}"
+                )
+            )
 
             if entity.entity_type.PICKABLE == 2:
                 self.pickable = True
@@ -272,7 +286,9 @@ class orchestrator(Node):
             self.stamp = entity.stamp
 
             # Transform pose from the entity's reference frame to base_link
-            self.pose, err, msg = transform_pose(self.tf_buffer, cast(Pose, self.pose), self.stamp, self.ref_frame)
+            self.pose, err, msg = transform_pose(
+                self.tf_buffer, cast(Pose, self.pose), self.stamp, self.ref_frame
+            )
 
             if err == ManipulationResponse.SUCCESS:
                 # Continue chain: request shape data for grasp/place planning
@@ -325,7 +341,9 @@ class orchestrator(Node):
                 self.req_gripping_parameter = GrippingParameter.Request()
                 self.req_gripping_parameter.objectgroup = self.object_group
                 self.req_gripping_parameter.objectname = self.object_name
-                future_param = self.client_gripping_parameter.call_async(self.req_gripping_parameter)
+                future_param = self.client_gripping_parameter.call_async(
+                    self.req_gripping_parameter
+                )
                 future_param.add_done_callback(self.handle_gripping_parameter_response)
             else:
                 # self.err = err
@@ -391,27 +409,26 @@ class orchestrator(Node):
                         self.gripping_point_pos.x += 0.00
                         self.gripping_point_pos.y += 0.00
                         self.gripping_point_pos.z += 0.00
-                    case "pinch":
-                        self.gripping_point_pos.x += 0.00
-                        self.gripping_point_pos.y += 0.00
-                        self.gripping_point_pos.z += 0.00
+                    case "pinch":  # quats: w=0.532, x=-0.543, y=0.195, z=-0.619
+                        self.gripping_point_pos.x += 106.9
+                        self.gripping_point_pos.y += 18.96
+                        self.gripping_point_pos.z += 130.57
                     case "lateral":
                         self.gripping_point_pos.x += 0.00
                         self.gripping_point_pos.y += 0.00
                         self.gripping_point_pos.z += 0.00
-                    case "spherical":
+                    case "spherical":  # Grip type not yet set
                         self.gripping_point_pos.x += 0.00
                         self.gripping_point_pos.y += 0.00
                         self.gripping_point_pos.z += 0.00
-                    case "tridigital":
+                    case "tridigital":  # Grip type not yet set
                         self.gripping_point_pos.x += 0.00
                         self.gripping_point_pos.y += 0.00
                         self.gripping_point_pos.z += 0.00
-                                        
-                            
-                self.get_logger().info(f"Gripping point: x={self.gripping_point_pos.x:.3f}, y={self.gripping_point_pos.y:.3f}, z={self.gripping_point_pos.z:.3f}")
 
-
+                self.get_logger().info(
+                    f"Gripping point: x={self.gripping_point_pos.x:.3f}, y={self.gripping_point_pos.y:.3f}, z={self.gripping_point_pos.z:.3f}"
+                )
 
                 self.send_goal()
             else:
@@ -430,7 +447,9 @@ class orchestrator(Node):
                     offset_y=0.05,  # Additional clearance along gripper Y-axis [m]
                 )
                 if err == ManipulationResponse.SUCCESS:
-                    self.placing_point_pos = Point(x=pose.position.x, y=pose.position.y, z=pose.position.z)
+                    self.placing_point_pos = Point(
+                        x=pose.position.x, y=pose.position.y, z=pose.position.z
+                    )
                     # Reuse the grasp orientation for placing
                     self.placing_point_orient = self.gripping_point_orient
                     self.send_goal()
@@ -452,7 +471,9 @@ class orchestrator(Node):
         """
 
         if not self.dropped_client.wait_for_service(timeout_sec=1.0):
-            self.get_logger().warn("Force monitor service not available. Cannot detect if object was dropped")
+            self.get_logger().warn(
+                "Force monitor service not available. Cannot detect if object was dropped"
+            )
             return False
 
         drop_request = GetObjectDropped.Request()
@@ -460,7 +481,9 @@ class orchestrator(Node):
         rclpy.spin_until_future_complete(self, drop_future, timeout_sec=2.0)
 
         if not drop_future.done() or drop_future.result() is None:
-            self.get_logger().warn("Force monitor did not respond in time. Cannot detect if object was dropped")
+            self.get_logger().warn(
+                "Force monitor did not respond in time. Cannot detect if object was dropped"
+            )
             return False
 
         return drop_future.result().object_dropped
@@ -550,7 +573,9 @@ class orchestrator(Node):
                 self.finish_action()
 
             self.get_logger().info("Orchestrator goal accepted")
-            self.goal_handle.get_result_async().add_done_callback(self.handle_orchestrator_result)
+            self.goal_handle.get_result_async().add_done_callback(
+                self.handle_orchestrator_result
+            )
 
         except Exception as e:
             self.get_logger().error(f"Failed to receive orchestrator goal: {e}")

@@ -33,6 +33,7 @@ from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.node import Node
 from std_msgs.msg import Bool, Float64, String
 
+from .utils.grasp_utils import compute_tool0_pose
 from .utils.octomap_utils import find_placing_area
 from .utils.transform_utils import (
     transform_pose,  # transform_bBox, transform_pointCloud,
@@ -132,6 +133,9 @@ class orchestrator(Node):
         self.grip_type = "cylindrical"
         self.gripping_point_pos = Point()
         self.gripping_point_orient = Quaternion(w=1.0)
+        # Grasp geometry in base_link. None -> object orientation is used.
+        self.approach_dir = None  # direction the hand moves into the object
+        self.object_axis = None  # main object axis, None -> vertical
         self.placing_point_pos = Point()
         self.placing_point_orient = Quaternion(w=1.0)
         self.octomap = None
@@ -368,8 +372,9 @@ class orchestrator(Node):
         """Compute the target pose for pick or place actions.
 
         For 'pick':
-            - Applies static offsets to the object pose
-            - Sets gripping orientation
+            - Computes the tool0 pose that puts the grip type's TCP on the
+              object point (see utils.grasp_utils.compute_tool0_pose),
+              oriented by self.approach_dir / self.object_axis if set
         For 'place':
             - Computes placement above shelf using octomap
             - Sets placing orientation to match gripping orientation
@@ -382,31 +387,32 @@ class orchestrator(Node):
         """
         if self.command_type == "pick":
             if self.pose is not None:
-                self.gripping_point_pos = self.pose.position
-                self.gripping_point_orient = self.pose.orientation
-                # Static offsets to align the gripper with the object centre.
+                # Bring the grip type's TCP onto the object point. Without an
+                # approach direction the object orientation is used for tool0.
+                try:
+                    position, orientation = compute_tool0_pose(
+                        object_point=(self.pose.position.x, self.pose.position.y, self.pose.position.z),
+                        grip_type=self.grip_type,
+                        approach_dir=self.approach_dir,
+                        object_axis=self.object_axis,
+                        fallback_orientation=(
+                            self.pose.orientation.x,
+                            self.pose.orientation.y,
+                            self.pose.orientation.z,
+                            self.pose.orientation.w,
+                        ),
+                    )
+                except (KeyError, ValueError) as e:
+                    self.get_logger().error(f"Grasp pose computation failed for grip type '{self.grip_type}': {e}")
+                    self.err = ManipulationResponse.NO_POSE_CALCULATED
+                    self.msg = f"Grasp pose computation failed: {e}"
+                    self.finish_action()
+                    return
 
-                match self.grip_type:
-                    case "cylindrical":
-                        self.gripping_point_pos.x += 0.060
-                        self.gripping_point_pos.y += 0.00
-                        self.gripping_point_pos.z += 0.135
-                    case "pinch":  # quats: w=0.532, x=-0.543, y=0.195, z=-0.619
-                        self.gripping_point_pos.x += 0.1069
-                        self.gripping_point_pos.y += 0.01896
-                        self.gripping_point_pos.z += 0.13057
-                    case "lateral":
-                        self.gripping_point_pos.x += 0.07494
-                        self.gripping_point_pos.y += 0.03024
-                        self.gripping_point_pos.z += 0.14197
-                    case "spherical":  # Grip type not yet set
-                        self.gripping_point_pos.x += 0.00
-                        self.gripping_point_pos.y += 0.00
-                        self.gripping_point_pos.z += 0.00
-                    case "tridigital":  # Grip type not yet set
-                        self.gripping_point_pos.x += 0.00
-                        self.gripping_point_pos.y += 0.00
-                        self.gripping_point_pos.z += 0.00
+                self.gripping_point_pos = Point(x=position[0], y=position[1], z=position[2])
+                self.gripping_point_orient = Quaternion(
+                    x=orientation[0], y=orientation[1], z=orientation[2], w=orientation[3]
+                )
 
                 self.get_logger().info(
                     f"Gripping point: x={self.gripping_point_pos.x:.3f}, y={self.gripping_point_pos.y:.3f}, z={self.gripping_point_pos.z:.3f}"

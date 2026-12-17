@@ -19,6 +19,7 @@ Decision Making and HRI Output architecture.
 # IMPORTS
 # ============================================================================
 
+import signal
 import sys
 from queue import Empty, Queue
 from dataclasses import dataclass
@@ -40,6 +41,7 @@ from PyQt6.QtWidgets import (
 
 try:
     import rclpy
+    from rclpy.signals import SignalHandlerOptions
     from std_msgs.msg import String
 
     ROS_AVAILABLE = True
@@ -223,7 +225,10 @@ class RosInterfaceThread(QThread):
             return
 
         try:
-            rclpy.init(args=None)
+            rclpy.init(
+                args=None,
+                signal_handler_options=SignalHandlerOptions.NO,
+            )
             self.node = rclpy.create_node("zirbi_display_ros_interface")
 
             self.node.create_subscription(
@@ -457,7 +462,10 @@ class ZirbiDisplay(QMainWindow):
     def closeEvent(self, event):
         if self.ros_interface_thread is not None:
             self.ros_interface_thread.stop()
-            self.ros_interface_thread.wait(1000)
+            if not self.ros_interface_thread.wait(3000):
+                event.ignore()
+                QTimer.singleShot(100, self.close)
+                return
 
         event.accept()
 
@@ -1814,6 +1822,18 @@ def main():
     app = QApplication(sys.argv)
 
     window = ZirbiDisplay()
+
+    def handle_shutdown(signum, frame):
+        QTimer.singleShot(0, window.close)
+
+    signal.signal(signal.SIGINT, handle_shutdown)
+    signal.signal(signal.SIGTERM, handle_shutdown)
+
+    # Allow Python to process signals during the Qt event loop.
+    signal_timer = QTimer()
+    signal_timer.timeout.connect(lambda: None)
+    signal_timer.start(100)
+
     window.show()
 
     sys.exit(app.exec())

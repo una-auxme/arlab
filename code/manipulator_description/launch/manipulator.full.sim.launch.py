@@ -31,6 +31,8 @@ def launch_setup(context, *args, **kwargs):
     manipulator_pkg_share = FindPackageShare("manipulator_description")
     house_pkg_share = FindPackageShare("small_house")
     movement_pkg_share = FindPackageShare("arlab_movement")
+    depth_relay_params_file = LaunchConfiguration("depth_relay_params_file")
+    launch_depth_relay = LaunchConfiguration("launch_depth_relay").perform(context)
 
     # Path to small_house models (for Gazebo resource search)
     house_models_path = PathJoinSubstitution([house_pkg_share, "models"])
@@ -51,7 +53,7 @@ def launch_setup(context, *args, **kwargs):
     initial_joint_controller = LaunchConfiguration("initial_joint_controller")
     activate_joint_controller = LaunchConfiguration("activate_joint_controller")
     publish_robot_description_semantic = LaunchConfiguration("publish_robot_description_semantic")
-
+    
     # -------------------------------------------------------------------------
     # Spawn pose in Gazebo (x, y, z, roll, pitch, yaw)
     # -------------------------------------------------------------------------
@@ -107,8 +109,20 @@ def launch_setup(context, *args, **kwargs):
             "launch_rviz_moveit": launch_rviz_moveit,
             "launch_servo": launch_servo,
             "publish_robot_description_semantic": publish_robot_description_semantic,
-            "launch_depth_relay": "true",
+            "launch_depth_relay": "false", #custom start of relay node for simulation below 
         }.items(),
+    )
+
+    # -------------------------------------------------------------------------
+    # Custom start for depth relay because some launch arguments need to be set differently
+    # -------------------------------------------------------------------------
+    depth_relay_launch =  Node(
+                    condition=IfCondition(launch_depth_relay),
+                    package="manipulator_ur_moveit_config",
+                    executable="depth_clip_relay.py",
+                    name="depth_clip_relay",
+                    output="screen",
+                    parameters=[depth_relay_params_file, {"use_sim_time":  True, "frame_id": "camera_gripper_simulated_voxel_frame", "map_frame": "odom"} ],          
     )
 
     # -------------------------------------------------------------------------
@@ -236,6 +250,7 @@ def launch_setup(context, *args, **kwargs):
         ),
         sim_control_launch,
         moveit_launch,
+        depth_relay_launch,
         slam_launch,
         nav2_launch,
         nav2_rviz_node,
@@ -254,6 +269,23 @@ def generate_launch_description():
     house_pkg_share = FindPackageShare("small_house")
 
     default_house_world = PathJoinSubstitution([house_pkg_share, "worlds", "small_house.world"])
+
+    declared_arguments.append(
+        DeclareLaunchArgument(
+                "depth_relay_params_file",
+                default_value=PathJoinSubstitution([FindPackageShare("manipulator_ur_moveit_config"), "config", "depth_clip_relay.yaml"]),
+                 description="Parameter file for depth_clip_relay",
+        )
+    )
+    declared_arguments.append(
+        DeclareLaunchArgument(
+            "launch_depth_relay",
+            default_value="false",
+            description="Decides if the Relay node for Moveit Voxelmap is started. default is false because of large performance impact",
+        )
+    )
+
+
 
     # UR robot type
     declared_arguments.append(

@@ -387,18 +387,18 @@ class orchestrator(Node):
                 # Static offsets to align the gripper with the object centre.
 
                 match self.grip_type:
-                    case "cylincrical":
-                        self.gripping_point_pos.x += 60.00
+                    case "cylindrical":
+                        self.gripping_point_pos.x += 0.060
                         self.gripping_point_pos.y += 0.00
-                        self.gripping_point_pos.z += 135.00
+                        self.gripping_point_pos.z += 0.135
                     case "pinch":  # quats: w=0.532, x=-0.543, y=0.195, z=-0.619
-                        self.gripping_point_pos.x += 106.9
-                        self.gripping_point_pos.y += 18.96
-                        self.gripping_point_pos.z += 130.57
+                        self.gripping_point_pos.x += 0.1069
+                        self.gripping_point_pos.y += 0.01896
+                        self.gripping_point_pos.z += 0.13057
                     case "lateral":
-                        self.gripping_point_pos.x += 74.94
-                        self.gripping_point_pos.y += 30.24
-                        self.gripping_point_pos.z += 141.97
+                        self.gripping_point_pos.x += 0.07494
+                        self.gripping_point_pos.y += 0.03024
+                        self.gripping_point_pos.z += 0.14197
                     case "spherical":  # Grip type not yet set
                         self.gripping_point_pos.x += 0.00
                         self.gripping_point_pos.y += 0.00

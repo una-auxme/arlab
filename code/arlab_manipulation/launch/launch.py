@@ -46,7 +46,14 @@ def generate_launch_description():
         package="arlab_manipulation",
         executable="manipulation_local_safety",
         parameters=[
-            {"local_heartbeat_topic": "/arlab/manipulation/heartbeat"},
+            {
+                "local_heartbeat_topic": "/arlab/manipulation/heartbeat",
+                # depth_clip_relay check, see manipulation_local_safety.py
+                "depth_min_hz": 7.0,
+                "depth_timeout_sec": 0.8,
+                "depth_rate_window_sec": 2.0,
+                "depth_startup_time": 30.0,
+            },
         ],
     )
 

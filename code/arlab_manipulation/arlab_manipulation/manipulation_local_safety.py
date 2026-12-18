@@ -61,13 +61,17 @@ class ManipulationLocalSafety(Node):
 
         # depth_clip_relay check variables. Sends no heartbeat -> is watched by its output
         self.depth_clip_relay_topic = "/camera_gripper/depth_clipped/points"
-        self.depth_min_hz = 7.0  # target set in depth_clip_relay is 15 hz
-        self.depth_timeout_sec = 0.4
-
+        self.declare_parameter("depth_min_hz", 7.0)  # min. output rate of the relay (Hz)
+        self.declare_parameter("depth_timeout_sec", 0.8)  # max. gap between two point clouds (sec)
+        self.declare_parameter("depth_rate_window_sec", 2.0)  # window of the rate measurement (sec)
         # Counted from the start of this node, not from the first point cloud: a relay that never starts
-        # is reported too. Must cover the relay's startup on the robot (camera, camera_info, TF), measure it there.
-        self.depth_startup_time = 10.0  # time after start until data must arrive (sec)
-        self.depth_rate_window_sec = 1.0
+        # is reported too. Must cover the startup of camera, camera_info and TF (sim: Gazebo).
+        self.declare_parameter("depth_startup_time", 30.0)  # time after start until data must arrive (sec)
+
+        self.depth_min_hz = float(self.get_parameter("depth_min_hz").value)
+        self.depth_timeout_sec = float(self.get_parameter("depth_timeout_sec").value)
+        self.depth_rate_window_sec = float(self.get_parameter("depth_rate_window_sec").value)
+        self.depth_startup_time = float(self.get_parameter("depth_startup_time").value)
         self.depth_rate_low = False  # result of the last rate measurement, kept until the next one
 
         self.start_time = time.monotonic()

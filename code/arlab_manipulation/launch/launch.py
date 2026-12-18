@@ -43,12 +43,12 @@ def generate_launch_description():
     Manipulation_CPP = Node(package="arlab_manipulation_cpp", executable="Manipulation_CPP")
 
     local_safety_node = Node(
-         package="arlab_manipulation",
-         executable="manipulation_local_safety",
-         parameters=[
-             {"local_heartbeat_topic": "/arlab/manipulation/heartbeat"},
-         ],
-     )
+        package="arlab_manipulation",
+        executable="manipulation_local_safety",
+        parameters=[
+            {"local_heartbeat_topic": "/arlab/manipulation/heartbeat"},
+        ],
+    )
 
     # Add nodes to the launch description
     ld.add_action(GetParameter)

@@ -61,7 +61,7 @@ class ManipulationLocalSafety(Node):
 
         # depth_clip_relay check variables. Sends no heartbeat -> is watched by its output
         self.depth_clip_relay_topic = "/camera_gripper/depth_clipped/points"
-        self.depth_min_hz = 7.0 # target set in depth_clip_relay is 15 hz
+        self.depth_min_hz = 7.0  # target set in depth_clip_relay is 15 hz
         self.depth_timeout_sec = 0.4
 
         # Counted from the start of this node, not from the first point cloud: a relay that never starts

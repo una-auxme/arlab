@@ -8,7 +8,7 @@ goal with a `cmd` and an `enable` flag. The orchestrator runs SLAM Toolbox and N
 as launch subprocesses, saves the current map to file and optionally to the
 knowledge base (arlab_knowledge), and can run auto-annotation: triggering CV
 snapshots while the robot drives, so detected objects are added to the map.
-Commands: mapping, localization, nav, auto_annotate, map_save, stop_all.
+Commands: mapping, localization, nav, auto_annotate, map_save, move_to_entity, stop_all.
 
 Maintainers:
     Jonas Platzer
@@ -53,7 +53,7 @@ class NavErr:
     """
     Error codes reported in MovementAction.Result.error_code.
 
-    Grouped by area: process handling (-2x), map saving (-3x), auto-annotation (-4x).
+    Grouped by area: process handling (-2x), map saving (-3x), auto-annotation (-4x), move to entity (-5x).
     """
 
     OK = 1
@@ -269,7 +269,7 @@ class NavigationOrchestrator(Node):
         Returns:
             GoalResponse: ACCEPT to allow execution of the goal.
         """
-        self.get_logger().info(f"Goal: cmd='{goal_request.cmd}', enable={goal_request.enable}")
+        self.get_logger().info(f"Goal: cmd='{goal_request.cmd}', enable={goal_request.enable}, entityid={goal_request.entityid}")
         return GoalResponse.ACCEPT
 
     def cancel_callback(self, goal_handle):
@@ -299,6 +299,7 @@ class NavigationOrchestrator(Node):
           - nav: start/stop Nav2
           - auto_annotate: start/stop CV snapshot triggering
           - map_save: save the map to file, optionally the SLAM Toolbox posegraph and the knowledge base, enable is ignored
+          - move_to_entity: move to the pose of the knowledge base entity `entityid` with Nav2, enable is ignored
           - stop_all: stop everything above, enable is ignored
 
         Publishes status feedback during execution. The goal always ends as

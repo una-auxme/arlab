@@ -5,6 +5,7 @@ string error_msg
 
 # Result code
 int32 result
+bool found_entities
 
 # Result code constants
 int32 SUCCESS=0

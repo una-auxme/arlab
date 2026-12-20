@@ -1,0 +1,4 @@
+.runtime/
+__pycache__/
+*.pyc
+/config.env

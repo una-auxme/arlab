@@ -23,41 +23,27 @@ The implementation is still a prototype. It is intended to support the design re
 
 ## Package Structure
 
-Relevant files and folders:
-
     arlab_ui/
     |-- arlab_ui/
     |   |-- __init__.py
     |   |-- zirbi_display.py
+    |   |-- connection_monitor.py
+    |   |-- connection_monitor_view.py
     |   `-- camera_placeholder.png
     |-- launch/
     |   `-- zirbi_display.launch.py
-    |-- legacy/
-    |   |-- README.md
-    |   |-- main.py
-    |   |-- error_throwing_node.py
-    |   |-- assets/
-    |   |   |-- Zirbi.gif
-    |   |   |-- Zirbi.jpg
-    |   |   |-- Zirbi.png
-    |   |   |-- Zirbi.svg
-    |   |   |-- Zirbi.webp
-    |   |   |-- Zirbi_Logo.pdf
-    |   |   `-- Zirbi_original.gif
-    |   `-- config/
-    |       `-- buttons.json
     |-- resource/
     |   `-- arlab_ui
     |-- package.xml
-    |-- requirements.txt
     |-- setup.cfg
     `-- setup.py
 
-The active HRI display implementation is located in:
+The active HRI display implementation is located in
+`arlab_ui/zirbi_display.py`.
 
-    arlab_ui/arlab_ui/zirbi_display.py
-
-The legacy folder contains older UI and debugging files that are retained for reference only. These files are not used by the current ROS 2 launch file or the current console executable.
+The connection monitoring client and its visualization are implemented
+as separate modules to keep network diagnostics independent of the
+remaining HRI display logic.
 
 ## Run
 
@@ -73,6 +59,85 @@ Start the display directly with:
 or with the launch file:
 
     ros2 launch arlab_ui zirbi_display.launch.py
+
+## Tablet Connectivity
+
+The HRI display can be accessed remotely from a Lenovo tablet using
+Fully Kiosk, noVNC, Websockify, x11vnc and Xvfb.
+
+The connectivity infrastructure is maintained outside this ROS 2
+package in the separate `zirbi_connection_manager` component.
+
+It supports automatic USB/WiFi transport selection, failover,
+failback and reconnection.
+
+The host connectivity infrastructure is managed using:
+
+    bash scripts/zirbi_tablet/zirbi.sh start --no-password --hotspot
+
+For architecture, startup instructions, network configuration and
+connectivity validation, refer to the [Connection Manager README](../../scripts/zirbi_tablet/README.md).
+
+## Connection Monitoring
+
+The Maintenance section of the HRI display contains a dedicated
+Connection Monitoring view.
+
+The view provides:
+
+- identification of the active VNC transport,
+- USB endpoint availability,
+- WiFi endpoint availability,
+- endpoint reachability from the tablet,
+- fallback readiness,
+- monitoring service availability,
+- freshness of host-side monitoring information,
+- dynamic status descriptions.
+
+### Component Responsibilities
+
+| Module | Responsibility |
+|---|---|
+| zirbi_display.py | Maintenance navigation and view integration |
+| connection_monitor.py | Asynchronous read-only HTTP client |
+| connection_monitor_view.py | Visualization of connection status |
+| External Connection Manager | Connection control and failover |
+| External Monitoring Service | Aggregation of monitoring information |
+
+The UI does not establish, disconnect or switch network connections.
+
+### Monitoring Interface
+
+Default endpoint:
+
+    http://172.18.0.1:8083/status
+
+The endpoint can be configured through the environment variable:
+
+    ZIRBI_MONITOR_URL
+
+The client uses QNetworkAccessManager for asynchronous HTTP requests.
+
+The current polling interval is three seconds.
+The request timeout is two seconds.
+
+### Status Interpretation
+
+| Status | Meaning |
+|---|---|
+| Connected | Active VNC transport |
+| Standby | Endpoint available and reachable from the tablet |
+| Available (unverified) | Host endpoint available, tablet reachability unknown |
+| Not reachable | Client-side reachability check failed |
+| Unavailable | Host endpoint unavailable |
+| Unknown | Reliable monitoring information unavailable |
+
+Host availability and tablet reachability are visualized separately.
+
+Unknown or stale information must not be interpreted as a
+confirmed connection failure.
+
+The monitoring client does not require an additional ROS 2 topic.
 
 ## ROS Integration
 
@@ -144,24 +209,20 @@ Final validation with the real robot camera during task execution is still open.
 
 ## Dependencies
 
-The PyQt-based display requires:
+The display requires PyQt6, including the QtNetwork module
+for asynchronous monitoring requests.
 
-    PyQt6
+Relevant ROS runtime dependencies are declared in `package.xml`.
 
-This dependency is listed in:
+Current relevant ROS dependencies include:
 
-    arlab_ui/requirements.txt
+- rclpy
+- std_msgs
+- sensor_msgs
+- cv_bridge
 
-ROS-related runtime dependencies are declared in:
-
-    arlab_ui/package.xml
-
-Current relevant ROS dependencies:
-
-    rclpy
-    std_msgs
-    sensor_msgs
-    cv_bridge
+The external tablet connectivity infrastructure has its own
+runtime dependencies, documented in the Connection Manager README.
 
 ## Current Implementation Status
 
@@ -177,7 +238,10 @@ Currently implemented:
 - placeholder fallback if no camera frames are received,
 - runtime view with jury-facing information,
 - developer view with runtime state and ROS integration information,
-- clear separation between the active PyQt HRI display and older legacy UI files.
+- Maintenance navigation and Connection Monitoring view,
+- asynchronous read-only monitoring client,
+- separation of HRI visualization and external connection control,
+- manually validated USB/WiFi connectivity and failover.
 
 Still open:
 
@@ -209,37 +273,12 @@ The runtime view is driven by an internal runtime state model. This model repres
 - available user interaction buttons,
 - camera feedback.
 
-## Legacy Files
+## Previous Implementations
 
-Older UI and debugging files are kept separately in:
+The earlier Tkinter-based UI and associated experimental files are
+not part of the current HRI display package.
 
-    arlab_ui/legacy/
-
-These files are retained for reference only. They are not part of the current PyQt-based HRI display prototype and are not used by the current ROS 2 launch or executable setup.
-
-The legacy folder currently contains:
-
-- main.py
-  - old Tkinter-based UI demo
-  - originally created for the Tag der Informatik 12.03.2026
-  - reads button definitions from legacy/config/buttons.json
-  - uses image resources from legacy/assets/
-  - not used by the current PyQt HRI display prototype
-
-- error_throwing_node.py
-  - old ROS 2 debug node
-  - emits test error log messages
-  - not used by the current PyQt HRI display prototype
-
-- assets/
-  - legacy Zirbi image and icon files used by the old Tkinter UI
-
-- config/buttons.json
-  - legacy button configuration used by the old Tkinter UI
-
-The current HRI display entry point is:
-
-    arlab_ui/arlab_ui/zirbi_display.py
+The active implementation is the ROS 2 integrated PyQt6 display.
 
 ## Development Notes
 
@@ -253,3 +292,16 @@ The code was tested manually in the ROS development container. Tested integratio
 - receiving /tts_output messages,
 - publishing /ui_action messages,
 - displaying a live camera image published on /camera_gripper/color/image_raw.
+
+
+Additional manual validation on 2026-12-20 included:
+
+- remote display access from the Lenovo tablet,
+- automatic application and connection startup,
+- USB-to-WiFi failover and WiFi-to-USB failback,
+- recovery after temporary complete connection loss,
+- host availability and tablet reachability monitoring,
+- active transport visualization.
+
+The external connectivity infrastructure remains a development
+prototype. Its limitations are documented separately.

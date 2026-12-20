@@ -25,6 +25,8 @@ from queue import Empty, Queue
 from dataclasses import dataclass
 from pathlib import Path
 
+from arlab_ui.connection_monitor_view import ConnectionMonitorView
+
 from PyQt6.QtCore import Qt, QRectF, QThread, QTimer, QTime, pyqtSignal
 from PyQt6.QtGui import QCursor, QImage, QPainter, QPainterPath, QPixmap
 from PyQt6.QtWidgets import (
@@ -119,6 +121,7 @@ PAGE_RUNTIME = 2
 PAGE_LAUNDRY_CONTROL = 3
 PAGE_INITIAL_SCAN = 4
 PAGE_MAINTENANCE = 5
+PAGE_CONNECTION_MONITOR = 6
 
 
 # ============================================================================
@@ -349,7 +352,7 @@ class ZirbiDisplay(QMainWindow):
 
         self.setWindowTitle("Zirbi Display Prototype")
         self.resize(WINDOW_WIDTH, WINDOW_HEIGHT)
-        self.setMinimumSize(WINDOW_WIDTH, WINDOW_HEIGHT)
+        self.setMinimumSize(640, 360)
 
         self.current_view = "Home"
         self.active_control_page = None
@@ -426,6 +429,8 @@ class ZirbiDisplay(QMainWindow):
         self.pages.addWidget(self.build_laundry_control())
         self.pages.addWidget(self.build_initial_scan_view())
         self.pages.addWidget(self.build_maintenance_view())
+        self.connection_monitor_view = ConnectionMonitorView()
+        self.pages.addWidget(self.connection_monitor_view)
 
         root.addWidget(self.pages, stretch=1)
 
@@ -947,7 +952,7 @@ class ZirbiDisplay(QMainWindow):
     def build_info_area(self):
         frame = QFrame()
         frame.setObjectName("card")
-        frame.setFixedWidth(585)
+        frame.setMinimumWidth(300)
 
         layout = QVBoxLayout(frame)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -1070,12 +1075,42 @@ class ZirbiDisplay(QMainWindow):
         )
 
     def build_maintenance_view(self):
-        return self.build_placeholder_page(
-            "Maintenance",
-            "Diagnostics and recovery",
-            "Suggested functions:\n• Reset robot\n• Restart HRI\n• Camera test\n• Audio test\n• Topic / node status",
-            "Open Diagnostics",
+        page = QWidget()
+
+        root = QVBoxLayout(page)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(18)
+
+        intro = QFrame()
+        intro.setObjectName("homeIntroPanel")
+
+        intro_layout = QVBoxLayout(intro)
+        intro_layout.setContentsMargins(28, 24, 28, 24)
+        intro_layout.setSpacing(8)
+
+        title = QLabel("Maintenance")
+        title.setObjectName("homeTitle")
+
+        subtitle = QLabel("Monitor system status and access diagnostic functions.")
+        subtitle.setObjectName("homeSubtitle")
+        subtitle.setWordWrap(True)
+
+        intro_layout.addWidget(title)
+        intro_layout.addWidget(subtitle)
+
+        root.addWidget(intro)
+
+        root.addWidget(
+            self.home_card(
+                "Connection Monitoring",
+                "USB, WiFi and active VNC connection status",
+                self.open_connection_monitor,
+            )
         )
+
+        root.addStretch()
+
+        return page
 
     def build_placeholder_page(self, title, subtitle, body_text, button_text):
         page = QWidget()
@@ -1201,6 +1236,7 @@ class ZirbiDisplay(QMainWindow):
         self.pages.setCurrentIndex(PAGE_INITIAL_SCAN)
 
     def open_maintenance(self):
+        self.back_top_button.setText("← Control")
         self.current_view = "Maintenance"
         self.active_control_page = None
 
@@ -1210,7 +1246,24 @@ class ZirbiDisplay(QMainWindow):
 
         self.pages.setCurrentIndex(PAGE_MAINTENANCE)
 
+    def open_connection_monitor(self):
+        self.current_view = "Connection Monitoring"
+        self.active_control_page = None
+
+        self.page_title.setText("Connection Monitoring")
+
+        self.home_top_button.setVisible(True)
+
+        self.back_top_button.setText("← Maintenance")
+        self.back_top_button.setVisible(True)
+
+        self.pages.setCurrentIndex(PAGE_CONNECTION_MONITOR)
+
     def go_one_level_up(self):
+        if self.pages.currentIndex() == PAGE_CONNECTION_MONITOR:
+            self.open_maintenance()
+            return
+
         if self.pages.currentIndex() != PAGE_RUNTIME:
             return
 
@@ -1220,6 +1273,7 @@ class ZirbiDisplay(QMainWindow):
             self.open_laundry_control()
 
     def go_home(self):
+        self.back_top_button.setText("← Control")
         self.current_view = "Home"
         self.active_control_page = None
 
@@ -1834,6 +1888,8 @@ def main():
     signal_timer.timeout.connect(lambda: None)
     signal_timer.start(100)
 
+    screen = app.primaryScreen()
+    window.setGeometry(screen.geometry())
     window.show()
 
     sys.exit(app.exec())

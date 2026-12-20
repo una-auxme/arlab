@@ -1,0 +1,11 @@
+--- a/vnc.html
++++ b/vnc.html
+@@ -49,7 +49,7 @@
+     <script type="module" crossorigin="anonymous" src="app/error-handler.js"></script>
+ 
+     <script type="module">
+-        import UI from "./app/ui.js";
++        import UI from "./app/ui.js?zirbi_rev=5";
+         import * as Log from './core/util/logging.js';
+ 
+         let response;

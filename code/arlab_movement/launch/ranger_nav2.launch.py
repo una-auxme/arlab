@@ -5,6 +5,10 @@ It expects:
   - /scan from the simulated lidar
   - map -> odom from SLAM Toolbox or AMCL
   - /cmd_vel is bridged to Gazebo
+
+Velocity commands pass through the collision monitor before reaching the base:
+  controller / behaviors -> cmd_vel_nav -> velocity_smoother -> cmd_vel_smoothed
+  -> collision_monitor -> cmd_vel
 """
 
 import os
@@ -38,6 +42,7 @@ def generate_launch_description():
         "planner_server",
         "behavior_server",
         "velocity_smoother",
+        "collision_monitor",
         "bt_navigator",
         "waypoint_follower",
     ]
@@ -148,7 +153,19 @@ def generate_launch_description():
                 respawn_delay=2.0,
                 parameters=[configured_params],
                 arguments=["--ros-args", "--log-level", log_level],
-                remappings=remappings + [("cmd_vel", "cmd_vel_nav"), ("cmd_vel_smoothed", "cmd_vel")],
+                remappings=remappings + [("cmd_vel", "cmd_vel_nav")],
+            ),
+            # last check before the base: cmd_vel_smoothed -> collision_monitor -> cmd_vel
+            Node(
+                package="nav2_collision_monitor",
+                executable="collision_monitor",
+                name="collision_monitor",
+                output="screen",
+                respawn=use_respawn,
+                respawn_delay=2.0,
+                parameters=[configured_params],
+                arguments=["--ros-args", "--log-level", log_level],
+                remappings=remappings,
             ),
             Node(
                 package="nav2_lifecycle_manager",
@@ -216,7 +233,14 @@ def generate_launch_description():
                         plugin="nav2_velocity_smoother::VelocitySmoother",
                         name="velocity_smoother",
                         parameters=[configured_params],
-                        remappings=remappings + [("cmd_vel", "cmd_vel_nav"), ("cmd_vel_smoothed", "cmd_vel")],
+                        remappings=remappings + [("cmd_vel", "cmd_vel_nav")],
+                    ),
+                    ComposableNode(
+                        package="nav2_collision_monitor",
+                        plugin="nav2_collision_monitor::CollisionMonitor",
+                        name="collision_monitor",
+                        parameters=[configured_params],
+                        remappings=remappings,
                     ),
                     ComposableNode(
                         package="nav2_lifecycle_manager",

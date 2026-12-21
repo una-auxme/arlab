@@ -62,6 +62,7 @@ from ros2_numpy.point_cloud2 import (
     pointcloud2_to_array,
     pointcloud2_to_xyz_array,
 )
+import numpy.lib.recfunctions as rfn
 from sensor_msgs.msg import CameraInfo, Image, PointCloud2
 from sklearn.cluster import DBSCAN
 from tf2_ros import Buffer, TransformListener
@@ -304,6 +305,25 @@ class ModelRegistry:
         self._logger.info(f"Model '{defn['name']}' ready")
 
 
+@dataclass(frozen=True)
+class Intrinsics:
+    fx: float
+    fy: float
+    cx: float
+    cy: float
+    width: int
+    height: int
+
+    @classmethod
+    def from_msg(cls, msg: CameraInfo) -> "Intrinsics":
+        k = msg.k
+        return cls(fx=k[0], fy=k[4], cx=k[2], cy=k[5], width=msg.width, height=msg.height)
+
+    @property
+    def K(self) -> NDArray:
+        return np.array([[self.fx, 0.0, self.cx], [0.0, self.fy, self.cy], [0.0, 0.0, 1.0]])
+
+
 class ObjectDetection(Node):
     """ROS2 node for real-time object detection and KB synchronization.
 
@@ -367,6 +387,15 @@ class ObjectDetection(Node):
             use_clustering (bool): Reduce each detection's points to its largest
                 DBSCAN cluster. Read per detection, so it takes effect at
                 runtime.
+            cluster_eps (float): DBSCAN neighborhood radius in meters at
+                `cluster_eps_reference_depth`. Read per detection.
+            cluster_min_samples (int): Minimum number of points within
+                `cluster_eps` for a point to count as a cluster core. Read per
+                detection.
+            cluster_eps_reference_depth (float): Camera distance in meters at
+                which `cluster_eps` applies. Beyond it, eps grows linearly with
+                the detection's median depth, since depth points spread further
+                apart with distance. 0 disables the scaling. Read per detection.
             delete_old_entities (bool): In continuous mode, delete the
                 previously stored pickables after each frame. In snapshot mode
                 the action goal decides instead.
@@ -401,11 +430,14 @@ class ObjectDetection(Node):
         self.declare_parameter("use_depth", True)
         self.declare_parameter("sync_tolerance", 0.5)
         self.declare_parameter("use_clustering", True)
+        self.declare_parameter("cluster_eps", 0.01)
+        self.declare_parameter("cluster_min_samples", 10)
+        self.declare_parameter("cluster_eps_reference_depth", 0.5)
         self.declare_parameter("delete_old_entities", True)
         self.declare_parameter("clear_db_on_no_detection", True)
         self.declare_parameter("max_image_width", 640)
         self.declare_parameter("target_frame", "camera_tool_link")
-        self.declare_parameter("snapshot_mode", True)  #
+        self.declare_parameter("snapshot_mode", True)
 
         # Safety relevant declaration
         self.declare_parameter("heartbeat_period", 0.05)
@@ -497,20 +529,6 @@ class ObjectDetection(Node):
         self._frames_processed = 0
         self._frames_skipped = 0
 
-        # Camera intrinsics; populated asynchronously by camera_info_callback.
-        # Until they arrive, _process_data cannot build 3D geometry.
-        self.camera_intrinsics_matrix: Optional[NDArray] = None
-        self.camera_intrinsics: dict[str, float] | None = None
-        self._camera_intrinsics_set = False
-        self._fx: float | None = None
-        self._fy: float | None = None
-        self._cx: float | None = None
-        self._cy: float | None = None
-        self._rgb_width: int | None = None
-        self._rgb_height: int | None = None
-        self._depth_width: int | None = None
-        self._depth_height: int | None = None
-
         # Service clients.
         self.service_client_group = MutuallyExclusiveCallbackGroup()
         self.prefix = "/arlab/knowledge"
@@ -546,24 +564,42 @@ class ObjectDetection(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
 
-        # Subscribe to camera info (async; sets intrinsics once available).
+        # Camera intrinsics; populated asynchronously by rgb_info_callback.
+        # Until they arrive, _process_data cannot build 3D geometry.
+        self._color_intr: Intrinsics | None = None
+        self._depth_intr: Intrinsics | None = None
+        # Precompute the (u-cx)/fx to compute pointcloud faster
+        self._depth_x_ray: NDArray[np.float32] | None = None
+        # Precompute the (v-cy)/fy to compute pointcloud faster
+        self._depth_y_ray: NDArray[np.float32] | None = None
+
+        # Subscribe to camera rgb info (async; sets intrinsics once available).
         self.create_subscription(
             CameraInfo,
-            "camera_info",
-            self.camera_info_callback,
+            "camera_rgb_info",
+            self.rgb_info_callback,
             qos_profile=1,
         )
+
+        # Subscribe to camera detph info (async; sets intrinsics once available).
+        self.create_subscription(
+            CameraInfo,
+            "camera_depth_info",
+            self.depth_info_callback,
+            qos_profile=1,
+        )
+
         self.get_logger().info("Subscribed to camera_info topic")
 
         # Subscribe to RGB and depth image streams with synchronization.
         if self.use_depth:
             rgb_sub = Subscriber(self, Image, "camera_color_image")
-            pointcloud_sub = Subscriber(self, PointCloud2, "camera_point_cloud")
+            depth_sub = Subscriber(self, Image, "camera_depth_image")
 
             # queue_size=1 buffers only a single synchronized pair, which
             # prevents OOM during slow inference and reduces swap pressure.
             self.sync = ApproximateTimeSynchronizer(
-                [rgb_sub, pointcloud_sub],
+                [rgb_sub, depth_sub],
                 queue_size=1,
                 slop=self.sync_tolerance,
             )
@@ -578,7 +614,7 @@ class ObjectDetection(Node):
             )
             self.get_logger().info("Subscribed to camera_color_image topic")
         self.color_image: Optional[Image] = None
-        self.pointcloud: Optional[PointCloud2] = None
+        self.depth_image: Optional[Image] = None
 
         self.segmented_image_pub = self.create_publisher(Image, "/vision/segmented_image", qos_profile=1)
         self.debug_pointcloud_pub = self.create_publisher(PointCloud2, "/vision/debug_pc", qos_profile=1)
@@ -632,7 +668,7 @@ class ObjectDetection(Node):
     def _image_data_callback(
         self,
         rgb_msg: Image,
-        pointcloud_msg: PointCloud2 | None = None,
+        depth_msg: Image | None = None,
     ) -> None:
         """Cache the latest camera frame and, outside snapshot mode, process it.
 
@@ -647,22 +683,52 @@ class ObjectDetection(Node):
         """
         with self.vision_data_mutex:
             self.color_image = rgb_msg
-            self.pointcloud = pointcloud_msg
+            self.pointcloud = depth_msg
             if not self._snapshot_mode:
                 self._process_data(
                     rgb_msg,
-                    pointcloud_msg,
+                    depth_msg,
                     delete_old_entities=self._delete_old_entities,
                 )
+
+    def _depth_to_meters(self, depth_msg: Image) -> np.ndarray:
+        depth = self.bridge.imgmsg_to_cv2(depth_msg, desired_encoding="passthrough")
+        if depth_msg.encoding == "16UC1":
+            return depth.astype(np.float32) * 0.001
+        if depth_msg.encoding == "32FC1":
+            return depth.astype(np.float32)  # already meters
+        raise ValueError(f"Unsupported depth encoding: {depth_msg.encoding}")
+
+    def _create_pointcloud(self, depth_msg: Image | None) -> PointCloud2 | None:
+        """Back-project a depth image into a point cloud in the depth optical frame."""
+        x_ray, y_ray = self._depth_x_ray, self._depth_y_ray
+        if depth_msg is None or x_ray is None or y_ray is None:
+            return None
+
+        Z = self._depth_to_meters(depth_msg)
+        if Z.shape != x_ray.shape:
+            self.get_logger().warn(f"Depth image {Z.shape} does not match camera_info {x_ray.shape}")
+            return None
+
+        valid = Z > 0
+        z = Z[valid]
+        arr = np.zeros(z.shape[0], dtype=[("x", np.float32), ("y", np.float32), ("z", np.float32)])
+        arr["x"] = x_ray[valid] * z
+        arr["y"] = y_ray[valid] * z
+        arr["z"] = z
+
+        pc_msg = array_to_pointcloud2(arr)
+        pc_msg.header = depth_msg.header
+        return pc_msg
 
     def _process_data(
         self,
         rgb_msg: Image,
-        pointcloud_msg: PointCloud2 | None = None,
+        depth_msg: Image | None = None,
         delete_old_entities: bool = False,
         mask_hand: bool = False,
         extra_models: List[int] | None = None,
-    ) -> None:
+    ) -> True:
         """Fully synchronous frame processing - no async, no threads.
 
         Runs all pinned models plus any extra_models requested by the caller.
@@ -689,6 +755,8 @@ class ObjectDetection(Node):
         Raises:
             tf2_ros.TransformException: If the point cloud cannot be transformed
                 into `target_frame` or the color frame within the timeout.
+        Returns:
+            Returns true if entities where found by one  of the models
         """
         t_start = time.perf_counter()
 
@@ -708,11 +776,14 @@ class ObjectDetection(Node):
         preprocess_ms = (time.perf_counter() - t_pre) * 1000
 
         # DEPTH PREPARATION
+        # compute the pointcloud on-demand since realsense driver was turned off
+        pointcloud_msg = self._create_pointcloud(depth_msg) if self.use_depth else None
         structured_points = None
         camera_points_idxs = None
+        point_depths = None  # per-point distance along the color camera's z axis
         points_header = None
 
-        if pointcloud_msg is not None and self.use_depth and self.camera_intrinsics_matrix is not None:
+        if pointcloud_msg is not None and self.use_depth and self._color_intr is not None:
             # (a) Express the points in target_frame, which is what the entity
             # poses are reported in. Time(seconds=0.0) requests the latest
             # available transform, as this pair is expected to be static.
@@ -751,23 +822,31 @@ class ObjectDetection(Node):
                 timeout=Duration(seconds=1.0),
             )
             depth_to_color: NDArray = ros2_numpy.numpify(depth_to_color_msg.transform)
+            np_points = pointcloud2_to_xyz_array(pointcloud_msg).transpose(1, 0)  # (3, N), depth frame
+            np_points = np.concatenate([np_points, np.ones((1, np_points.shape[1]))])  # (4, N)
+            np_points = depth_to_color @ np_points  # → color frame
 
-            np_points = pointcloud2_to_xyz_array(pointcloud_msg)
-            np_points = np_points.transpose(1, 0)
-            np_points = np.concatenate([np_points, np.ones((1, np_points.shape[-1]))])
-            np_points = depth_to_color @ np_points
-            camera_points = self.camera_intrinsics_matrix @ np_points[:3]
-            # Perspective divide, leaving homogeneous pixel coordinates (u, v).
-            camera_points = camera_points / camera_points[2]
-            camera_points = camera_points[:2]
-            camera_points_idxs = camera_points.astype(np.int32)
-            # Swap to (row, column) order so the result indexes a mask directly.
-            camera_points_idxs[[0, 1]] = camera_points_idxs[[1, 0]]
-            # Points projecting outside the image are clamped to the border
-            # rather than dropped, which keeps this array index-aligned with
-            # structured_points.
-            camera_points_idxs[0] = np.clip(camera_points_idxs[0], 0, original_height - 1)
-            camera_points_idxs[1] = np.clip(camera_points_idxs[1], 0, original_width - 1)
+            camera_points = self._color_intr.K @ np_points[:3]
+            with np.errstate(divide="ignore", invalid="ignore"):
+                uv = np.round(camera_points[:2] / camera_points[2])
+
+            # Keep only points in front of the color camera that land inside the image.
+            visible = (camera_points[2] > 0) & (uv[0] >= 0) & (uv[0] < original_width) & (uv[1] >= 0) & (uv[1] < original_height)
+            camera_points_idxs = uv[[1, 0]][:, visible].astype(np.int32)  # (row, col)
+            structured_points = structured_points[visible]
+            point_depths = np_points[2][visible]
+
+            # (c) Colorize: sample the color image at each point's pixel and pack it
+            # into a float32 "rgb" field (PCL convention), so RViz can render it.
+            color_image = self.bridge.imgmsg_to_cv2(rgb_msg, desired_encoding="bgr8")
+            bgr = color_image[camera_points_idxs[0], camera_points_idxs[1]].astype(np.uint32)  # (N, 3)
+            rgb_packed = ((bgr[:, 2] << 16) | (bgr[:, 1] << 8) | bgr[:, 0]).astype(np.uint32)
+            rgb_float = rgb_packed.view(np.float32)
+
+            if "rgb" in structured_points.dtype.names:
+                structured_points["rgb"] = rgb_float
+            else:
+                structured_points = rfn.append_fields(structured_points, "rgb", rgb_float, dtypes=np.float32, usemask=False)
 
             points_header = deepcopy(pointcloud_msg.header)
             points_header.frame_id = self.target_frame
@@ -785,6 +864,7 @@ class ObjectDetection(Node):
         # Snapshot the existing entities before inserting anything, so the
         # deletion below cannot remove entities this frame just added.
         old_entity_ids = self._kb_get_entities_for_deletion()
+        pc_mask_debug = []
 
         for model_id in model_ids:
             model = self._model_registry.get_model(model_id)
@@ -815,30 +895,37 @@ class ObjectDetection(Node):
 
             masks = self._extract_masks(result, original_height, original_width, mask_hand=mask_hand)
 
-            if structured_points is not None and masks is not None and camera_points_idxs is not None:
+            if structured_points is not None and masks is not None and camera_points_idxs is not None and point_depths is not None:
                 for i, mask in enumerate(masks):
                     # Look up each point's pixel in the mask, giving one flag
                     # per point in structured_points order.
-                    point_mask = mask[camera_points_idxs[0], camera_points_idxs[1]]
-                    entity_points = structured_points[point_mask > 0.5]
+                    point_mask = mask[camera_points_idxs[0], camera_points_idxs[1]] > 0.5
+                    entity_points = structured_points[point_mask]
 
                     if self.get_parameter("use_clustering").get_parameter_value().bool_value:
-                        entity_points = self.cluster_entity_points(entity_points)
+                        entity_points = self.cluster_entity_points(entity_points, point_depths[point_mask])
 
-                    if len(entity_points) == 0:
+                    if entity_points.size == 0:
                         continue
 
                     entity_pointcloud = array_to_pointcloud2(entity_points)
                     entity_pointcloud.header.stamp = points_header.stamp
                     entity_pointcloud.header.frame_id = points_header.frame_id
-                    self.debug_pointcloud_pub.publish(entity_pointcloud)
-
+                    # self.debug_pointcloud_pub.publish(entity_pointcloud)
+                    pc_mask_debug.append(entity_points)
                     label = result.names[int(result.boxes.cls[i].item())]
                     if label not in self._label_definitions:
                         self.get_logger().warn(f"No label definition for '{label}', defaulting to pickable/unknown")
                     all_entities.append(create_entity(label, entity_points, entity_pointcloud.header, self._label_definitions))
 
         # VISUALIZE
+        if pc_mask_debug and points_header is not None:
+            combined = np.concatenate(pc_mask_debug)
+            combined_cloud = array_to_pointcloud2(combined)
+            combined_cloud.header.stamp = points_header.stamp
+            combined_cloud.header.frame_id = points_header.frame_id
+            self.debug_pointcloud_pub.publish(combined_cloud)
+
         if self.visualize and annotated_image is not None:
             self.segmented_image_pub.publish(self.bridge.cv2_to_imgmsg(annotated_image, "bgr8"))
 
@@ -857,7 +944,9 @@ class ObjectDetection(Node):
             f"Models:{len(model_ids)} | Entities:{len(all_entities)}"
         )
 
-    def cluster_entity_points(self, entity_points):
+        return len(all_entities) > 0
+
+    def cluster_entity_points(self, entity_points: NDArray, depths: NDArray | None = None) -> NDArray:
         """Reduce a detection's points to its largest spatially connected cluster.
 
         A segmentation mask is rarely pixel-perfect, so points from the
@@ -865,35 +954,52 @@ class ObjectDetection(Node):
         are spatially separated from the object and would otherwise drag the
         entity's centroid away from it.
 
+        The DBSCAN settings come from the `cluster_eps`, `cluster_min_samples`
+        and `cluster_eps_reference_depth` parameters, read on every call. Depth
+        points spread further apart with distance, so beyond the reference
+        depth eps grows in proportion to the detection's median depth.
+
+        If DBSCAN finds no cluster (typical for small or distant objects with
+        few, sparse points), the unclustered points are returned so the
+        detection is not lost; it just skips the background filtering.
+
         Args:
-            entity_points: Structured point array with "x", "y" and "z" fields.
+            entity_points: Structured point array with "x", "y" and "z" fields
+                in meters.
+            depths: Optional per-point distance from the camera in meters,
+                aligned with `entity_points`. Used to scale eps; without it eps
+                is not scaled.
 
         Returns:
-            The subset of points forming the largest cluster, or an empty list
-            if the input was empty or DBSCAN classified everything as noise.
+            The points of the largest cluster, or `entity_points` unchanged if
+            it was empty or no cluster was found.
         """
         if len(entity_points) == 0:
-            return []
-        # 1. Preparing data for sklearn dbscan
-        xyz = np.stack([entity_points["x"], entity_points["y"], entity_points["z"]], axis=1)
-
-        # 2. Execute DBSCAN clustering
-        # eps = neighborhood radius; min_samples = minimum cluster density.
-        #
-        # Assumption: point cloud coordinates are in meters (eps=0.01 => 1 cm).
-        # Tune these parameters if the point cloud scale changes.
-        db = DBSCAN(eps=0.01, min_samples=10).fit(xyz)
-        labels = db.labels_
-
-        # 3. Determine biggest cluster
-        unique_labels, counts = np.unique(labels[labels >= 0], return_counts=True)
-
-        if len(unique_labels) > 0:
-            best_cluster = unique_labels[np.argmax(counts)]
-            entity_points = entity_points[labels == best_cluster]
             return entity_points
-        else:
-            return []
+
+        eps = self.get_parameter("cluster_eps").get_parameter_value().double_value
+        min_samples = self.get_parameter("cluster_min_samples").get_parameter_value().integer_value
+        reference_depth = self.get_parameter("cluster_eps_reference_depth").get_parameter_value().double_value
+
+        # Scale eps up for distant objects; never below the configured value.
+        if reference_depth > 0.0 and depths is not None and len(depths) > 0:
+            median_depth = float(np.median(depths))
+            eps *= max(1.0, median_depth / reference_depth)
+
+        xyz = np.stack([entity_points["x"], entity_points["y"], entity_points["z"]], axis=1)
+        labels = DBSCAN(eps=eps, min_samples=min_samples).fit(xyz).labels_
+
+        # Keep the biggest cluster; label -1 marks noise.
+        unique_labels, counts = np.unique(labels[labels >= 0], return_counts=True)
+        if len(unique_labels) == 0:
+            self.get_logger().debug(
+                f"DBSCAN found no cluster in {len(entity_points)} points (eps={eps:.3f} m, "
+                f"min_samples={min_samples}), keeping unclustered points"
+            )
+            return entity_points
+
+        best_cluster = unique_labels[np.argmax(counts)]
+        return entity_points[labels == best_cluster]
 
     def _kb_get_entities_for_deletion(self) -> List[int]:
         """Fetch the IDs of the pickables currently stored in the knowledge base.
@@ -985,45 +1091,23 @@ class ObjectDetection(Node):
                 self.get_logger().error(f"Failed to update shape in database: {shape_response.result.error}")
                 continue
 
-    def camera_info_callback(self, msg: CameraInfo) -> None:
-        """Extract camera intrinsics from CameraInfo message.
+    def rgb_info_callback(self, msg: CameraInfo) -> None:
+        if self._color_intr is not None:
+            return
+        self._color_intr = Intrinsics.from_msg(msg)
+        self.get_logger().info(
+            f"Color intrinsics set: {msg.width}x{msg.height}, fx={self._color_intr.fx:.1f}, fy={self._color_intr.fy:.1f}"
+        )
 
-        The intrinsics are required to project the point cloud into the color
-        image; until the first message arrives `_process_data` cannot produce
-        entities.
-
-        Args:
-            msg: `sensor_msgs/CameraInfo` message with intrinsic matrix K.
-        """
-        K = np.array(msg.k, dtype=float).reshape(3, 3)
-        new_intrinsics = {
-            "fx": K[0, 0],
-            "fy": K[1, 1],
-            "cx": K[0, 2],
-            "cy": K[1, 2],
-        }
-
-        self._rgb_width = msg.width
-        self._rgb_height = msg.height
-
-        # This topic publishes continuously, so only the first message is
-        # logged; later ones update the values silently.
-        if not self._camera_intrinsics_set:
-            self.camera_intrinsics = new_intrinsics
-            self._camera_intrinsics_set = True
-            self._fx = new_intrinsics["fx"]
-            self._fy = new_intrinsics["fy"]
-            self._cx = new_intrinsics["cx"]
-            self._cy = new_intrinsics["cy"]
-            self.get_logger().info(f"Camera intrinsics set: {msg.width}x{msg.height}, fx={K[0, 0]:.1f}, fy={K[1, 1]:.1f}")
-        else:
-            self.camera_intrinsics = new_intrinsics
-            self._fx = new_intrinsics["fx"]
-            self._fy = new_intrinsics["fy"]
-            self._cx = new_intrinsics["cx"]
-            self._cy = new_intrinsics["cy"]
-
-        self.camera_intrinsics_matrix = K
+    def depth_info_callback(self, msg: CameraInfo) -> None:
+        if self._depth_intr is not None:
+            return
+        intr = Intrinsics.from_msg(msg)
+        u, v = np.meshgrid(np.arange(intr.width), np.arange(intr.height))
+        self._depth_x_ray = ((u - intr.cx) / intr.fx).astype(np.float32)
+        self._depth_y_ray = ((v - intr.cy) / intr.fy).astype(np.float32)
+        self._depth_intr = intr
+        self.get_logger().info(f"Depth intrinsics set: {msg.width}x{msg.height}, fx={intr.fx:.1f}, fy={intr.fy:.1f}")
 
     def _run_yolo_inference(self, rgb_image: np.ndarray, model: Any) -> tuple[Any, int]:
         """Run YOLO inference on RGB image (synchronous).
@@ -1147,7 +1231,7 @@ class ObjectDetection(Node):
                 return action_result
 
             try:
-                self._process_data(
+                found = self._process_data(
                     self.color_image,
                     self.pointcloud,
                     delete_old_entities=goal_command.clear_database,
@@ -1155,6 +1239,7 @@ class ObjectDetection(Node):
                     extra_models=list(goal_command.extra_models),
                 )
                 action_result.response.result = VisionSnapshotResponse.SUCCESS
+                action_result.response.found_entities = found
             except Exception as e:
                 action_result.response.result = VisionSnapshotResponse.ERROR_UNKNOWN
                 action_result.response.error_msg = f"Exception: {e}"

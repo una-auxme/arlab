@@ -27,6 +27,8 @@ from rclpy.time import Time
 from sensor_msgs.msg import Image, CameraInfo, PointCloud2, PointField
 from tf2_ros import Buffer, TransformListener
 
+# Supported depth encodings: numpy dtype + scale to metres (RealSense: 16UC1 mm, Gazebo: 32FC1 m)
+DEPTH_ENCODINGS = {"16UC1": (np.uint16, 0.001), "32FC1": (np.float32, 1.0)}
 
 class DepthClipRelay(Node):
     """ROS2 node that relays the gripper camera depth image as a filtered point cloud.
@@ -249,16 +251,39 @@ class DepthClipRelay(Node):
             msg (Image): Depth image (16UC1, mm); other encodings are ignored.
         """
         self.n += 1
-        if self.info is None or self.n % int(self.p("frame_skip")) or msg.encoding != "16UC1":
+        if self.info is None or self.n % int(self.p("frame_skip")) or msg.encoding not in DEPTH_ENCODINGS:
             return
+        
+        dtype, scale = DEPTH_ENCODINGS[msg.encoding]
+
         frame_id = str(self.p("frame_id")).strip()
         if frame_id:
             msg.header.frame_id = frame_id  # override the camera frame for all outputs
         s, max_r = int(self.p("stride")), float(self.p("max_range"))
-        d = np.frombuffer(msg.data, dtype=np.uint16).reshape(msg.height, msg.step // 2)[:, : msg.width][::s, ::s]
-        if d.shape != self.rays.shape[:2]:
+        
+        d=None
+
+        if dtype == np.uint16:
+            d = np.frombuffer(msg.data, dtype=np.uint16).reshape(msg.height, msg.step // 2)[:, : msg.width][::s, ::s]
+            if d.shape != self.rays.shape[:2]:
+                return
+            
+        elif dtype == np.float32:
+            raw = np.frombuffer(msg.data, dtype=dtype)
+            d = raw.reshape(msg.height, msg.step // raw.itemsize)[:, : msg.width][::s, ::s]
+          
+        else:
+            self.get_logger().error("INVALID DATATYPE")
             return
-        z = d.astype(np.float32) * 0.001
+
+
+        z =d.astype(np.float32) * scale
+
+
+        
+
+
+
         self.valid_filter(z)  # sporadic readings (mostly-invalid pixels) -> as invalid
         near = float(self.p("near_clip"))
         if near > 0:

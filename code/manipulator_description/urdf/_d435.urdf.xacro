@@ -127,10 +127,15 @@ aluminum peripherial evaluation case.
       </joint>
       <link name="${name}_simulated_color_frame"/>
 
-    
+    <!-- simulated joint for simulated camera for voxel generation-->
+   <joint name="${name}_simulated_voxel_joint" type="fixed">
+        <origin xyz="0 ${d435_cam_depth_to_color_offset} 0" rpy="${-M_PI/2} 0 ${M_PI/2}" />
+        <parent link="${name}_link" />
+        <child link="${name}_simulated_voxel_frame" />
+      </joint>
+      <link name="${name}_simulated_voxel_frame"/>
 
-
-
+  
     <!-- Use the nominal extrinsics between camera frames if the calibrated extrinsics aren't being published. e.g. running the device in simulation  -->
     <xacro:if value="${use_nominal_extrinsics}">
       <!-- camera depth joints and links -->

@@ -30,9 +30,9 @@ def generate_launch_description():
                 package="arlab_movement",
                 executable="movement_orchestrator",
                 parameters=[
-                    PathJoinSubstitution([
-                        FindPackageShare("arlab_movement"), "params", "arlab_navigation_params.yaml",
-                    ]),
+                    PathJoinSubstitution([FindPackageShare("arlab_movement"), "params", "arlab_navigation_params.yaml"]),
+                    PathJoinSubstitution([FindPackageShare("arlab_movement"), "params", "sim_navigation_params.yaml"]),
+                    {"use_sim_time": True},
                 ],
                 output="screen",
             ),

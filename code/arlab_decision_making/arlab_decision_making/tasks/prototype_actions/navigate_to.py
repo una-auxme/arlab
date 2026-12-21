@@ -1,7 +1,7 @@
 import py_trees
 from py_trees.common import Access, Status
 from math import isfinite
-from nav2_msgs.action import NavigateToPose
+from arlab_common_interfaces.action import MovementAction
 from arlab_knowledge_interfaces.msg import Result
 from arlab_knowledge_interfaces.srv import GetEntities, GetEntity
 from .action_call import ActionCall, ros_client
@@ -13,10 +13,9 @@ class NavigateTo(py_trees.behaviour.Behaviour):
         self.PROCESS_ID = process_id
         self.ACTION_ID = action_id
         self.entity_type = entity_type
-        self.node = node
         self.entities_client = ros_client(node, GetEntities, '/arlab/knowledge/get_entities')
         self.entity_client = ros_client(node, GetEntity, '/arlab/knowledge/get_entity')
-        self.action_client = ros_client(node, NavigateToPose, '/navigate_to_pose', action=True)
+        self.action_client = ros_client(node, MovementAction, '/movement/action', action=True)
         self.bb = self.attach_blackboard_client(name=action_id)
         for key in ('memory_process_name', 'memory_action_name'):
             self.bb.register_key(key, access=Access.WRITE)
@@ -24,6 +23,7 @@ class NavigateTo(py_trees.behaviour.Behaviour):
     def initialise(self):
         self.entities_future = None
         self.entity_future = None
+        self.entity_id = None
         self.candidates = None
         self.goal = None
         self.call = ActionCall(self.action_client)
@@ -55,8 +55,9 @@ class NavigateTo(py_trees.behaviour.Behaviour):
                         return Status.FAILURE
                     if not self.entity_client.service_is_ready():
                         return Status.RUNNING
+                    self.entity_id = self.candidates.pop(0)
                     self.entity_future = self.entity_client.call_async(
-                        GetEntity.Request(entityid=self.candidates.pop(0)))
+                        GetEntity.Request(entityid=self.entity_id))
                 if not self.entity_future.done():
                     return Status.RUNNING
                 res = self.entity_future.result()
@@ -71,13 +72,12 @@ class NavigateTo(py_trees.behaviour.Behaviour):
                         (data.pose.position.x, data.pose.position.y, data.pose.position.z))):
                     self.entity_future = None
                     return Status.RUNNING
-                self.goal = NavigateToPose.Goal()
-                self.goal.pose.header.frame_id = 'map'
-                self.goal.pose.header.stamp = self.node.get_clock().now().to_msg()
-                self.goal.pose.pose = data.pose
+                self.goal = MovementAction.Goal(cmd='move_to_entity', entityid=self.entity_id)
             status = self.call.tick(self.goal)
             if status == Status.SUCCESS:
-                if getattr(self.call.response.result, 'error_code', 0) != 0:
+                result = self.call.response.result
+                if not result.success:
+                    self.logger.error(f'{self.ACTION_ID} failed ({result.error_code}): {result.message}')
                     return Status.FAILURE
                 self.logger.info(f'{self.ACTION_ID} Succeeded')
             return status
